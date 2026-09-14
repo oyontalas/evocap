@@ -1,0 +1,178 @@
+{
+  "skills": {
+    "get_object_pose": {
+      "code": "class GetObjectPose:\n    \"\"\"Get one object's pose (position, orientation) from a natural-language/scene-object-name description, using privileged ground-truth simulator state.\"\"\"\n\n    def __init__(self, get_object_pose):\n        self.get_object_pose = get_object_pose\n\n    def __call__(self, *args, **kwargs):\n        return self.get_object_pose(*args, **kwargs)\n",
+      "class_name": "GetObjectPose",
+      "doc": {
+        "purpose": "Get one object's pose (position, orientation) from a natural-language/scene-object-name description, using privileged ground-truth simulator state.",
+        "usage": "skill = GetObjectPose(); pos, quat_wxyz = skill(\"alphabet_soup\")",
+        "tests": "Thin pass-through wrapper: correctness is exactly the underlying privileged atomic tool's correctness (ground-truth simulator state, no perception in the loop).",
+        "examples": [
+          ">>> skill = GetObjectPose()  # the underlying tool is auto-wired in for you\n>>> skill(...)  # same args/return as the wrapped tool"
+        ]
+      },
+      "dependencies": [
+        "get_object_pose"
+      ],
+      "level": 1,
+      "status": "stable",
+      "occurrences": 1,
+      "source_tasks": [
+        "preset"
+      ],
+      "trial_successes": 0,
+      "trial_attempts": 0,
+      "created_at": 1786353392.9541826,
+      "updated_at": 1786353392.954183,
+      "platform": "libero",
+      "predefined": true,
+      "kind": "code",
+      "principle_kind": null
+    },
+    "get_all_object_poses": {
+      "code": "class GetAllObjectPoses:\n    \"\"\"Get every object's pose (movable and fixed) in the scene at once, using privileged ground-truth simulator state -- use this to disambiguate a target described only by its spatial relation to other objects (e.g. 'the bowl between the plate and the ramekin').\"\"\"\n\n    def __init__(self, get_all_object_poses):\n        self.get_all_object_poses = get_all_object_poses\n\n    def __call__(self, *args, **kwargs):\n        return self.get_all_object_poses(*args, **kwargs)\n",
+      "class_name": "GetAllObjectPoses",
+      "doc": {
+        "purpose": "Get every object's pose (movable and fixed) in the scene at once, using privileged ground-truth simulator state -- use this to disambiguate a target described only by its spatial relation to other objects (e.g. 'the bowl between the plate and the ramekin').",
+        "usage": "skill = GetAllObjectPoses(); poses = skill()  # {name: (pos, quat_wxyz)}",
+        "tests": "Thin pass-through wrapper: correctness is exactly the underlying privileged atomic tool's correctness (ground-truth simulator state, no perception in the loop).",
+        "examples": [
+          ">>> skill = GetAllObjectPoses()  # the underlying tool is auto-wired in for you\n>>> skill(...)  # same args/return as the wrapped tool"
+        ]
+      },
+      "dependencies": [
+        "get_all_object_poses"
+      ],
+      "level": 1,
+      "status": "stable",
+      "occurrences": 1,
+      "source_tasks": [
+        "preset"
+      ],
+      "trial_successes": 0,
+      "trial_attempts": 0,
+      "created_at": 1786353392.954329,
+      "updated_at": 1786353392.9543293,
+      "platform": "libero",
+      "predefined": true,
+      "kind": "code",
+      "principle_kind": null
+    },
+    "sample_grasp_pose": {
+      "code": "class SampleGraspPose:\n    \"\"\"Sample a top-down grasp position/orientation for an object from a natural-language/scene-object-name description.\"\"\"\n\n    def __init__(self, sample_grasp_pose):\n        self.sample_grasp_pose = sample_grasp_pose\n\n    def __call__(self, *args, **kwargs):\n        return self.sample_grasp_pose(*args, **kwargs)\n",
+      "class_name": "SampleGraspPose",
+      "doc": {
+        "purpose": "Sample a top-down grasp position/orientation for an object from a natural-language/scene-object-name description.",
+        "usage": "skill = SampleGraspPose(); pos, quat = skill(\"alphabet_soup\")",
+        "tests": "Thin pass-through wrapper: correctness is exactly the underlying privileged atomic tool's correctness (ground-truth simulator state, no perception in the loop).",
+        "examples": [
+          ">>> skill = SampleGraspPose()  # the underlying tool is auto-wired in for you\n>>> skill(...)  # same args/return as the wrapped tool"
+        ]
+      },
+      "dependencies": [
+        "sample_grasp_pose"
+      ],
+      "level": 1,
+      "status": "stable",
+      "occurrences": 1,
+      "source_tasks": [
+        "preset"
+      ],
+      "trial_successes": 0,
+      "trial_attempts": 0,
+      "created_at": 1786353392.95441,
+      "updated_at": 1786353392.9544103,
+      "platform": "libero",
+      "predefined": true,
+      "kind": "code",
+      "principle_kind": null
+    },
+    "goto_pose": {
+      "code": "class GotoPose:\n    \"\"\"Move the end-effector to a target pose via inverse kinematics, optionally approaching from directly above first.\"\"\"\n\n    def __init__(self, goto_pose):\n        self.goto_pose = goto_pose\n\n    def __call__(self, *args, **kwargs):\n        return self.goto_pose(*args, **kwargs)\n",
+      "class_name": "GotoPose",
+      "doc": {
+        "purpose": "Move the end-effector to a target pose via inverse kinematics, optionally approaching from directly above first.",
+        "usage": "skill = GotoPose(); skill(pos, quat, z_approach=0.1)",
+        "tests": "Thin pass-through wrapper: correctness is exactly the underlying privileged atomic tool's correctness (ground-truth simulator state, no perception in the loop).",
+        "examples": [
+          ">>> skill = GotoPose()  # the underlying tool is auto-wired in for you\n>>> skill(...)  # same args/return as the wrapped tool"
+        ]
+      },
+      "dependencies": [
+        "goto_pose"
+      ],
+      "level": 1,
+      "status": "stable",
+      "occurrences": 1,
+      "source_tasks": [
+        "preset"
+      ],
+      "trial_successes": 0,
+      "trial_attempts": 0,
+      "created_at": 1786353392.9544744,
+      "updated_at": 1786353392.9544744,
+      "platform": "libero",
+      "predefined": true,
+      "kind": "code",
+      "principle_kind": null
+    },
+    "open_gripper": {
+      "code": "class OpenGripper:\n    \"\"\"Open the gripper fully.\"\"\"\n\n    def __init__(self, open_gripper):\n        self.open_gripper = open_gripper\n\n    def __call__(self, *args, **kwargs):\n        return self.open_gripper(*args, **kwargs)\n",
+      "class_name": "OpenGripper",
+      "doc": {
+        "purpose": "Open the gripper fully.",
+        "usage": "skill = OpenGripper(); skill()",
+        "tests": "Thin pass-through wrapper: correctness is exactly the underlying privileged atomic tool's correctness (ground-truth simulator state, no perception in the loop).",
+        "examples": [
+          ">>> skill = OpenGripper()  # the underlying tool is auto-wired in for you\n>>> skill(...)  # same args/return as the wrapped tool"
+        ]
+      },
+      "dependencies": [
+        "open_gripper"
+      ],
+      "level": 1,
+      "status": "stable",
+      "occurrences": 1,
+      "source_tasks": [
+        "preset"
+      ],
+      "trial_successes": 0,
+      "trial_attempts": 0,
+      "created_at": 1786353392.9545424,
+      "updated_at": 1786353392.9545426,
+      "platform": "libero",
+      "predefined": true,
+      "kind": "code",
+      "principle_kind": null
+    },
+    "close_gripper": {
+      "code": "class CloseGripper:\n    \"\"\"Close the gripper fully (grasp).\"\"\"\n\n    def __init__(self, close_gripper):\n        self.close_gripper = close_gripper\n\n    def __call__(self, *args, **kwargs):\n        return self.close_gripper(*args, **kwargs)\n",
+      "class_name": "CloseGripper",
+      "doc": {
+        "purpose": "Close the gripper fully (grasp).",
+        "usage": "skill = CloseGripper(); skill()",
+        "tests": "Thin pass-through wrapper: correctness is exactly the underlying privileged atomic tool's correctness (ground-truth simulator state, no perception in the loop).",
+        "examples": [
+          ">>> skill = CloseGripper()  # the underlying tool is auto-wired in for you\n>>> skill(...)  # same args/return as the wrapped tool"
+        ]
+      },
+      "dependencies": [
+        "close_gripper"
+      ],
+      "level": 1,
+      "status": "stable",
+      "occurrences": 1,
+      "source_tasks": [
+        "preset"
+      ],
+      "trial_successes": 0,
+      "trial_attempts": 0,
+      "created_at": 1786353392.9546003,
+      "updated_at": 1786353392.9546003,
+      "platform": "libero",
+      "predefined": true,
+      "kind": "code",
+      "principle_kind": null
+    }
+  }
+}
