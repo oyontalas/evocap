@@ -5,7 +5,9 @@ __pycache__/
 
 # Virtual environments (.venv is a symlink)
 .venv
-.venv/
+/.venv-libero
+/.venv-libero-base
+/.venv-libero-pro
 venv/
 env/
 
@@ -22,10 +24,15 @@ dist/
 .coverage
 htmlcov/
 
-# Experiment outputs
-runs/
+# Local workspace resources (directories or relative symlinks)
+/data
+/logs
+/checkpoints
+/runs
+/outputs/
 
 # Environments / secrets
+/provider.yaml
 .env
 .env.*
 !.env.example

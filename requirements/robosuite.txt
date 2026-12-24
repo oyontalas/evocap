@@ -1,0 +1,3 @@
+# The cube tasks use this fork's Stack dimensions and Lift reward.
+robosuite @ git+https://github.com/uynitsuj/robosuite.git@97292732ed909ac3ae116579fb768607034a4dbd
+mink==1.1.0

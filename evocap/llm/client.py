@@ -63,6 +63,7 @@ OSS_MODELS = [
 ]
 # Alibaba Cloud DashScope models (OpenAI-compatible API)
 ALIYUN_MODELS = [
+    "glm-5.3",
     "glm-5.2",
     "glm-5.1",
     "deepseek-v4-pro",

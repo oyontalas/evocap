@@ -1,25 +1,13 @@
 """Qwen3.5-2B image/video captioning FastAPI service.
 
-Standalone script -- run with a Python environment that has ``torch`` +
-``transformers`` (>= the version supporting the ``qwen3_5`` architecture)
-installed; this machine's local ``vllm`` conda env already does (see
-``evocap/README.md``'s "Perception services" section), *not* necessarily
-evocap's own venv. Uses the plain ``transformers`` backend (proven to work
-for this model/GPU combination -- see ``vllm/caption_report.md`` in this
-workspace), not vLLM's OpenAI server, since that avoids depending on vLLM
-having day-1 support for a brand new model architecture. Lives in
-``evocap/serving/`` (outside the ``evocap.evocap`` core package) since it
-references an absolute, machine-specific weights path.
+Run from the repository root with PyTorch and a Transformers release
+that supports the ``qwen3_5`` architecture.
 
-    /home/ubuntu/anaconda3/envs/vllm/bin/python evocap/serving/launch_caption_server.py
+    python serving/launch_caption_server.py
 
-The model loads once at startup and stays resident (unlike the reference
-``vllm/run_transformers.py`` script, which reloads per call -- fine for a
-one-shot batch report, wasteful for a service). A single ``/caption``
-endpoint handles both image captioning (one frame) and video captioning
-(multiple frames, passed as separate image content blocks -- Qwen3.5 has no
-dedicated video encoder here, so a short frame sequence is treated as a
-multi-image prompt). Client-side: ``integrations.vision.captioning``.
+The model loads once at startup. The ``/caption`` endpoint accepts a single
+image or a sequence of video frames as a multi-image prompt. See
+``integrations.vision.captioning`` for the client.
 """
 
 from __future__ import annotations
@@ -48,14 +36,12 @@ _MODEL: Any | None = None
 _PROCESSOR: Any | None = None
 _GPU_SEMAPHORE = asyncio.Semaphore(1)
 
-_DEFAULT_LOCAL_WEIGHTS = Path(__file__).resolve().parents[2] / "dl" / "Qwen" / "Qwen3.5-2B"
 _DEFAULT_HF_REPO = "Qwen/Qwen3.5-2B"
+_DEFAULT_LOCAL_WEIGHTS = Path(__file__).resolve().parents[1] / "checkpoints" / _DEFAULT_HF_REPO
 
 
 def _ensure_nvrtc_path() -> None:
-    """Torch CUDA 13 JIT needs libnvrtc-builtins.so.13.0 discoverable (only
-    relevant for the specific torch/cuda build in this workspace's ``vllm``
-    conda env; harmless no-op otherwise)."""
+    """Make NVRTC builtins discoverable for PyTorch CUDA 13 JIT."""
     import ctypes
     import os
     import site
@@ -152,7 +138,7 @@ def main(
         port: Port to serve on.
         host: Bind host.
         model_dir: Local directory or HF repo id to load. If None, uses the
-            local ``dl/Qwen/Qwen3.5-2B`` cache if present, else falls back
+            local ``checkpoints/Qwen/Qwen3.5-2B`` cache if present, else falls back
             to downloading ``Qwen/Qwen3.5-2B`` from HF.
     """
     global _MODEL, _PROCESSOR

@@ -2,7 +2,7 @@
 transfer to new, unseen seeds?
 
 "Warm" starts from a *copy* of the repo-level, persistent skill library
-(``evocap/skills/<platform>/<task>/`` -- see
+(``skills/<platform>/<skill_group>/`` -- see
 ``evocap.skills.library.default_skill_root``), which also carries every
 distilled TEXT-kind principle, and runs *new* held-out seeds against it.
 "Cold" runs the exact same held-out seeds, same task list, same LLM, but
@@ -37,17 +37,18 @@ import tyro  # noqa: E402
 
 from benchmark import get_task  # noqa: E402
 from benchmark.mock_fixtures import build_mock_llm_client  # noqa: E402
-from benchmark.tool_registry import build_robosuite_tool_registry  # noqa: E402
+from benchmark.tool_registry import build_tool_registry  # noqa: E402
 from evocap.agents.orchestrator import SelfImprovementLoop  # noqa: E402
 from evocap.llm.config import LLMConfig  # noqa: E402
 from evocap.llm.router import LLMRouter  # noqa: E402
+from evocap.paths import run_directory  # noqa: E402
 from evocap.skills.library import default_skill_root  # noqa: E402
 
 
 @dataclass
 class Args:
     ablation_name: str = "real_run1_ablation"
-    """Subdirectory of runs/ to write both cold/ and warm/ ablation copies + results to."""
+    """Subdirectory of logs/runs/ to write both cold/ and warm/ ablation copies + results to."""
 
     tasks: tuple[str, ...] = ("cube_lift", "cube_stack", "cube_restack", "cube_tower")
     num_seeds_per_task: int = 3
@@ -57,7 +58,7 @@ class Args:
 
     record_video: bool = False
     """If True, also render + save an MP4 of each ablation trial's episode under
-    runs/<ablation-name>/{cold,warm}/videos/."""
+    logs/runs/<ablation-name>/{cold,warm}/videos/."""
 
 
 def _run_condition(
@@ -67,7 +68,7 @@ def _run_condition(
         llm,
         run_dir,
         task_lookup=get_task,
-        tool_registry_factory=build_robosuite_tool_registry,
+        tool_registry_factory=build_tool_registry,
         max_debug_attempts=args.max_debug_attempts,
         sandbox_timeout_s=args.sandbox_timeout_s,
         record_video=args.record_video,
@@ -105,9 +106,7 @@ def _run_condition(
 
 
 def main(args: Args) -> None:
-    runs_root = Path(__file__).resolve().parent.parent / "runs"
-
-    ablation_dir = runs_root / args.ablation_name
+    ablation_dir = run_directory(args.ablation_name)
     if ablation_dir.exists():
         shutil.rmtree(ablation_dir)
     ablation_dir.mkdir(parents=True)

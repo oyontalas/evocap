@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-import sys
 from typing import Any, Literal
 
 import numpy as np
@@ -9,26 +7,12 @@ import viser
 import viser.extras
 import viser.transforms as vtf
 from robosuite.utils.camera_utils import get_real_depth_map
-from robot_descriptions.loaders.yourdfpy import load_robot_description
 from viser.extras import ViserUrdf
 
 from envs.base import BaseEnv
-from integrations.libero import load_libero_task
+from integrations.libero import load_libero_task, resolve_object_name
 from utils.camera_utils import obs_get_rgb
 from utils.depth_utils import depth_color_to_pointcloud
-
-here = os.path.dirname(os.path.abspath(__file__))
-vendor_root = os.path.normpath(os.path.join(here, "..", "third_party", "LIBERO"))
-if os.path.isdir(vendor_root) and vendor_root not in sys.path:
-    sys.path.append(vendor_root)
-# try:
-from libero import benchmark  # type: ignore[import-not-found]
-from libero.envs import OffScreenRenderEnv  # type: ignore[import-not-found]
-from libero.utils import get_libero_path  # type: ignore[import-not-found]
-# except Exception as e:  # pragma: no cover - optional dependency
-#     raise ModuleNotFoundError(
-#         "LIBERO not available; add submodule or run `uv sync --extra libero`."
-#     ) from e
 
 
 class FrankaLiberoEnv(BaseEnv):
@@ -47,12 +31,13 @@ class FrankaLiberoEnv(BaseEnv):
         enable_render: bool = False,
         control_freq: int = 20,
         viser_debug: bool = False,
+        use_camera_obs: bool = True,
     ) -> None:
         super().__init__()
         self.privileged = privileged
         self.max_steps = max_steps
         self.seed = seed
-        self.enable_render = enable_render  # TODO(haoru): let this arg affect env
+        self.enable_render = enable_render
         self.segmentation_level = "instance"
         self._render_width = 800
         self._render_height = 512
@@ -65,7 +50,9 @@ class FrankaLiberoEnv(BaseEnv):
             controller="JOINT_POSITION",
             horizon=max_steps,
             control_freq=control_freq,
+            use_camera_obs=use_camera_obs or enable_render or viser_debug,
         )
+        self._closed = False
 
         # State tracking
         self._step_count = 0
@@ -128,7 +115,9 @@ class FrankaLiberoEnv(BaseEnv):
             self.urdf_vis = None
             self.viser_img_handle = None
             self.image_frustum_handle = None
-            self.urdf = load_robot_description("panda_description")
+            from integrations.motion.pyroki_context import load_urdf
+
+            self.urdf = load_urdf("panda_description")
             self.urdf_vis = ViserUrdf(self.viser_server, urdf_or_path=self.urdf, load_meshes=True)
             self._viser_init_check()
 
@@ -144,28 +133,21 @@ class FrankaLiberoEnv(BaseEnv):
         else:
             self.viser_server = None
 
-        self.reset()
+        self.reset(seed=seed)
+
+    def close(self) -> None:
+        """Release the offscreen renderer once, including on repeated Gym close calls."""
+        if not self._closed:
+            self.handle.env.close()
+            self._closed = True
 
     def reset(
         self, *, seed: int | None = None, options: dict[str, Any] | None = None
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         if seed is not None:
-            # NOTE: currently not used
             self._rng = np.random.default_rng(seed)
 
-        # We call handle.reset, but then we might want to override the init state
         libero_obs, libero_info = self.handle.reset(seed=seed)
-        
-        # Override the init state based on the seed (which corresponds to trial ID)
-        if self.handle.init_states is not None and len(self.handle.init_states) > 0:
-            if seed is not None:
-                # Assuming seed is the trial number (1-based)
-                state_idx = (seed - 1) % len(self.handle.init_states)
-                self.handle.env.set_init_state(self.handle.init_states[state_idx])
-                # Reset simulation again to apply the new init state
-                libero_obs = self.handle.env.reset()
-                libero_info = {}
-
         self._current_obs = libero_obs
         self._current_info = libero_info
 
@@ -193,7 +175,7 @@ class FrankaLiberoEnv(BaseEnv):
         if self.viser_debug:
             self._update_viser_server()
 
-        info = {"task_prompt": self.handle.task_language}
+        info = {**libero_info, "task_prompt": self.handle.task_language}
         return obs, info
 
     def step(self, action: Any) -> tuple[dict[str, Any], float, bool, bool, dict[str, Any]]:
@@ -298,78 +280,9 @@ class FrankaLiberoEnv(BaseEnv):
             self._record_frame()
 
     def _get_object_pose(self, obj_name: str) -> tuple[np.ndarray, np.ndarray]:
-        """Get the pose of an object in the environment as a position (3,) and WXYZ quaternion (4,).
-
-        Args:
-            obj_name: The name of the object to get the pose of, in underscore separated lowercase words.
-
-        Returns:
-            position: (3,) XYZ in meters.
-            quaternion_wxyz: (4,) WXYZ unit quaternion.
-        """
-        base_link_wxyz_xyz = np.concatenate(
-            [
-                self.handle.env.sim.data.xquat[self.base_link_idx],
-                self.handle.env.sim.data.xpos[self.base_link_idx],
-            ]
-        )
-        obj_pos_key = f"{obj_name}_1_pos"
-        obj_quat_key = f"{obj_name}_1_quat"
-
-        # Try exact match first, then fuzzy match on partial name
-        if obj_pos_key not in self._current_obs:
-            # Find all object names in the observation
-            available_obs = sorted(set(
-                k.rsplit("_1_pos", 1)[0]
-                for k in self._current_obs
-                if k.endswith("_1_pos") and not k.startswith("robot")
-            ))
-            # Try fuzzy match in obs keys
-            query = obj_name.replace(" ", "_").lower()
-            matches = [a for a in available_obs if query in a or a in query]
-            if len(matches) == 1:
-                obj_pos_key = f"{matches[0]}_1_pos"
-                obj_quat_key = f"{matches[0]}_1_quat"
-            else:
-                # Fallback: search MuJoCo sim bodies (for fixed objects like stove, cabinet)
-                sim = self.handle.env.sim
-                body_names = [sim.model.body_id2name(i) for i in range(sim.model.nbody)]
-                body_matches = [b for b in body_names if b and query in b.lower()]
-                if body_matches:
-                    # Prefer _main body, else first match
-                    body_name = next((b for b in body_matches if b.endswith("_main")), body_matches[0])
-                    body_id = sim.model.body_name2id(body_name)
-                    obj_pos = sim.data.xpos[body_id]
-                    obj_quat_xyzw = sim.data.xquat[body_id]  # MuJoCo returns wxyz
-                    # MuJoCo xquat is already wxyz
-                    obj_quat_wxyz = np.array(obj_quat_xyzw, dtype=np.float64)
-                    obj_world = vtf.SE3(wxyz_xyz=np.concatenate([obj_quat_wxyz, obj_pos]))
-                    base_transform = vtf.SE3(wxyz_xyz=base_link_wxyz_xyz).inverse()
-                    obj_robot_base = base_transform @ obj_world
-                    return obj_robot_base.translation(), obj_robot_base.rotation().wxyz
-
-                # List everything available
-                available_bodies = sorted(set(
-                    b for b in body_names
-                    if b and not any(x in b for x in ["robot", "world", "gripper", "mount", "base"])
-                    and "_main" in b
-                ))
-                available_bodies = [b.replace("_1_main", "").replace("_main", "") for b in available_bodies]
-                raise KeyError(
-                    f"Object '{obj_name}' not found. Available objects: {available_obs + available_bodies}"
-                )
-
-        obj_pos = self._current_obs[obj_pos_key]
-        obj_quat_xyzw = self._current_obs[obj_quat_key]
-        obj_quat_wxyz = np.array(
-            [obj_quat_xyzw[3], obj_quat_xyzw[0], obj_quat_xyzw[1], obj_quat_xyzw[2]],
-            dtype=np.float64,
-        )
-        obj_world = vtf.SE3(wxyz_xyz=np.concatenate([obj_quat_wxyz, obj_pos]))
-
-        base_transform = vtf.SE3(wxyz_xyz=base_link_wxyz_xyz).inverse()
-        obj_robot_base = base_transform @ obj_world
-        return obj_robot_base.translation(), obj_robot_base.rotation().wxyz
+        """Use the same instance names and frame as the scene-wide query."""
+        poses = self._get_all_object_poses()
+        return poses[resolve_object_name(obj_name, poses)]
 
     def _get_all_object_poses(self) -> dict[str, tuple[np.ndarray, np.ndarray]]:
         """Get poses for all objects in the scene.
@@ -387,22 +300,19 @@ class FrankaLiberoEnv(BaseEnv):
 
         poses: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
-        # Movable objects from observation keys
-        movable_names = sorted(set(
-            k.rsplit("_1_pos", 1)[0]
-            for k in self._current_obs
-            if k.endswith("_1_pos") and not k.startswith("robot")
-        ))
-        for name in movable_names:
-            obj_pos = self._current_obs[f"{name}_1_pos"]
-            obj_quat_xyzw = self._current_obs[f"{name}_1_quat"]
-            obj_quat_wxyz = np.array(
-                [obj_quat_xyzw[3], obj_quat_xyzw[0], obj_quat_xyzw[1], obj_quat_xyzw[2]],
-                dtype=np.float64,
-            )
-            obj_world = vtf.SE3(wxyz_xyz=np.concatenate([obj_quat_wxyz, obj_pos]))
+        # Keep the historical unnumbered name for instance 1. Every other
+        # instance retains its benchmark suffix (e.g. akita_black_bowl_2).
+        for key in sorted(self._current_obs):
+            if not key.endswith("_pos") or key.startswith("robot"):
+                continue
+            instance = key.removesuffix("_pos")
+            quat = self._current_obs.get(f"{instance}_quat")
+            if quat is None or not instance.rpartition("_")[2].isdigit():
+                continue
+            obj_pos = self._current_obs[key]
+            obj_world = vtf.SE3(wxyz_xyz=np.concatenate([np.roll(quat, 1), obj_pos]))
             obj_robot_base = base_transform @ obj_world
-            poses[name] = (obj_robot_base.translation(), obj_robot_base.rotation().wxyz)
+            poses[instance.removesuffix("_1")] = (obj_robot_base.translation(), obj_robot_base.rotation().wxyz)
 
         # Fixed objects from MuJoCo bodies
         sim = self.handle.env.sim
@@ -411,10 +321,10 @@ class FrankaLiberoEnv(BaseEnv):
             if (
                 not body_name
                 or any(x in body_name for x in ["robot", "world", "gripper", "mount", "base"])
-                or "_main" not in body_name
+                or not body_name.endswith("_main")
             ):
                 continue
-            clean_name = body_name.replace("_1_main", "").replace("_main", "")
+            clean_name = body_name.removesuffix("_main").removesuffix("_1")
             if clean_name in poses:
                 continue
             body_id = sim.model.body_name2id(body_name)
@@ -439,8 +349,9 @@ class FrankaLiberoEnv(BaseEnv):
         ]
 
         for camera_name in camera_names:
-            if camera_name not in obs:
-                obs[camera_name] = {}
+            if camera_name + "_image" not in self._current_obs:
+                continue
+            obs[camera_name] = {}
 
             cam_world_wxyz_xyz = np.concatenate(
                 [
@@ -479,9 +390,7 @@ class FrankaLiberoEnv(BaseEnv):
             )
             obs[camera_name]["intrinsics"] = K
 
-            obs[camera_name]["images"] = {}
-            if camera_name + "_image" in self._current_obs:
-                obs[camera_name]["images"]["rgb"] = self._current_obs[camera_name + "_image"][::-1]
+            obs[camera_name]["images"] = {"rgb": self._current_obs[camera_name + "_image"][::-1]}
             if camera_name + "_depth" in self._current_obs:
                 depth_metric = get_real_depth_map(
                     self.handle.env.sim, self._current_obs[camera_name + "_depth"][::-1]
@@ -772,6 +681,7 @@ class FrankaLiberoTask(FrankaLiberoEnv):
         seed: int | None = None,
         enable_render: bool = False,
         viser_debug: bool = False,
+        use_camera_obs: bool = True,
     ) -> None:
         super().__init__(
             suite_name=suite_name,
@@ -781,6 +691,7 @@ class FrankaLiberoTask(FrankaLiberoEnv):
             seed=seed,
             enable_render=enable_render,
             viser_debug=viser_debug,
+            use_camera_obs=use_camera_obs,
         )
 
 

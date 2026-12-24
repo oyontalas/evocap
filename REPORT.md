@@ -4,14 +4,9 @@ This report covers one real-`glm-5.2` training run, the resulting skill
 library, a held-out cold-vs-warm ablation, and an offline (mock-LLM) smoke
 test of the full pipeline's control flow. See `README.md` for architecture.
 
-> **Note on paths below:** this run predates the "Skill-as-Policy" skill
-> library relocation. At the time, skills were written to
-> `runs/real_run1/skills/` (a per-run directory); the current architecture
-> instead persists them at the repo-level, task-scoped
-> `evocap/skills/<platform>/<task>/` (see README's "The `evocap/skills/`
-> skill library" section) so they accumulate across runs by default. The
-> pipeline logic, results, and conclusions below are otherwise unaffected --
-> only *where on disk* the skill files ended up differs.
+> This run used a per-run skill directory. Current versions share
+> `skills/<platform>/<skill_group>/` across runs and write trial histories
+> to `logs/runs/<name>/`. The tables below summarize the original run.
 
 ## 1. Setup
 
@@ -47,10 +42,8 @@ failures did not raise exceptions (so `debug_fix` was never triggered) --
 `task_completed()` was simply `False` after a clean run, meaning `glm-5.2`
 executed *a* plan but not the physically-required one (see Limitations).
 
-![self-improvement curves](runs/real_run1/self_improvement.png)
-
-*(right panel: usable-skill count in the library over rounds, showing growth
-from 3 -> 4 after round 1's skill-verification pass distilled `build_tower`.)*
+The usable skill count grew from three to four after round 1, when
+the verification pass added `build_tower`.
 
 ## 3. Skill library evolution
 
@@ -100,8 +93,6 @@ across both conditions), we ran 2 held-out seeds per task (seeds
 `500000-500007`, well outside the training range) twice: once from a **cold**
 (empty skill library + experience store) start, once **warm**-started from
 `real_run1`'s final skill library + experience store.
-
-![cold vs warm](runs/real_run1_ablation/cold_vs_warm.png)
 
 | Task | Cold (n=2) | Warm (n=2) |
 |---|---|---|

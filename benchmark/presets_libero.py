@@ -54,12 +54,17 @@ _CLIENT_SKILLS: dict[str, tuple[str, str, str]] = {
     ),
     "get_all_object_poses": (
         "GetAllObjectPoses",
-        "Get every object's pose (movable and fixed) in the scene at once, using privileged ground-truth simulator state -- use this to disambiguate a target described only by its spatial relation to other objects (e.g. 'the bowl between the plate and the ramekin').",
+        "Get every object's position in metres and WXYZ orientation in the robot frame. "
+        "Use the returned names verbatim, including any instance suffixes. Multiple objects "
+        "can have the same type. For a spatial description compare all candidates in XY "
+        "relative to the named landmarks. Name order and instance numbers do not encode location.",
         "skill = GetAllObjectPoses(); poses = skill()  # {name: (pos, quat_wxyz)}",
     ),
     "sample_grasp_pose": (
         "SampleGraspPose",
-        "Sample a top-down grasp position/orientation for an object from a natural-language/scene-object-name description.",
+        "Return the object's centre and a downward gripper quaternion. This is a starting "
+        "pose, with no collision or width check. For wide hollow objects, pinch one wall "
+        "with one finger inside and the other outside. Check object height after lifting.",
         'skill = SampleGraspPose(); pos, quat = skill("alphabet_soup")',
     ),
     "goto_pose": (

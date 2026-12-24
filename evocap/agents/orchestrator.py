@@ -108,6 +108,10 @@ class TrialRecord:
     # ``is_verification``, which is the repeated-trial robustness check a
     # still-CANDIDATE skill goes through before promotion.
     is_validation: bool = False
+    init_state_index: int | None = None
+    evolver_reason: str | None = None
+    verification_target: str | None = None
+    target_called: bool | None = None
 
 
 @dataclass
@@ -144,6 +148,7 @@ class SelfImprovementLoop:
         skill_root_base: str | Path | None = None,
         enable_perception: bool = True,
         enable_skill_io_logging: bool = True,
+        planning_guidance: str = "",
     ) -> None:
         self.llm = llm
         self.run_dir = Path(run_dir)
@@ -197,7 +202,7 @@ class SelfImprovementLoop:
         self._trials_dir = self.run_dir / "trials"
         self._trial_seq = 0
         self._current_trial_dir: Path | None = None
-        self.executor = ExecutorAgent(llm, io_logger=self._log_executor_io)
+        self.executor = ExecutorAgent(llm, io_logger=self._log_executor_io, planning_guidance=planning_guidance)
         self.evolver = Evolver(llm)
         self.sandbox = InProcessSandbox()
 
@@ -347,6 +352,7 @@ class SelfImprovementLoop:
         is_verification: bool = False,
         freeze: bool = False,
         is_validation: bool = False,
+        verification_target: str | None = None,
     ) -> Trajectory:
         """Run one (task, seed) episode end to end.
 
@@ -357,6 +363,25 @@ class SelfImprovementLoop:
         pass can never itself change what it's measuring. Use
         :meth:`run_validation` rather than calling this directly for that.
         """
+        recording = self.record_video and (not is_verification or self.record_verification_video)
+        env = task.env_factory(seed, task.max_steps, enable_render=recording or self.enable_perception)
+        try:
+            return self._run_episode(
+                env, task, seed, round_idx=round_idx, recording=recording,
+                is_verification=is_verification, freeze=freeze, is_validation=is_validation,
+                verification_target=verification_target,
+            )
+        finally:
+            self._current_trial_dir = None
+            close = getattr(env, "close", None)
+            if close:
+                close()
+
+    def _run_episode(
+        self, env: Any, task: TaskSpec, seed: int, *, round_idx: int,
+        recording: bool, is_verification: bool, freeze: bool, is_validation: bool,
+        verification_target: str | None,
+    ) -> Trajectory:
         skills = self._skills_for(task)
         # Tag every Executor LLM call this trial makes (see
         # ``_log_executor_io``) with enough to reconstruct which trial it
@@ -377,12 +402,7 @@ class SelfImprovementLoop:
         trial_dir.mkdir(parents=True, exist_ok=True)
         self._current_trial_dir = trial_dir
 
-        recording = self.record_video and not (is_verification and not self.record_verification_video)
-        # The offscreen renderer is needed for video capture *and* for the
-        # camera atomic tools (see ``tools.robosuite.camera``'s
-        # ``_require_render``) that the perception-based skills depend on.
-        env = task.env_factory(seed, task.max_steps, enable_render=recording or self.enable_perception)
-        obs, info = env.reset(seed=seed)
+        _, info = env.reset(seed=seed)
         if recording:
             env.enable_video_capture(True, clear=True)
         # Prefer the registry's task-specific prompt: several of the copied
@@ -392,6 +412,10 @@ class SelfImprovementLoop:
         # e.g. visible on ``cube_lift`` above -- harmless there since no
         # code path reads it, but wrong if used as the LLM-facing prompt).
         task_prompt = task.fallback_task_prompt or info.get("task_prompt") or ""
+        if verification_target:
+            target = skills.records[verification_target]
+            task_prompt += f"\nVerify the candidate skill by using {target.class_name} to solve this task."
+        log_calls = self.enable_skill_io_logging or bool(verification_target)
 
         # ``tools`` is bound into the sandbox namespace below for backward
         # compatibility/introspection, but its docs are never shown to the
@@ -453,7 +477,7 @@ class SelfImprovementLoop:
                 mock_context=mock_ctx,
             )
             result = self.sandbox.run(
-                code, fresh_namespace(), timeout_s=self.sandbox_timeout_s, enable_skill_logging=self.enable_skill_io_logging
+                code, fresh_namespace(), timeout_s=self.sandbox_timeout_s, enable_skill_logging=log_calls
             )
         except Exception as exc:  # noqa: BLE001
             code = ""
@@ -474,11 +498,18 @@ class SelfImprovementLoop:
                     error_feedback=error_feedback,
                     mock_context=mock_ctx,
                 )
+                # The debugger rewrites the whole program. Recreate its
+                # starting state and controllers even if the previous run
+                # consumed the simulator horizon or left an object in hand.
+                env.reset(seed=seed)
+                if recording:
+                    env.enable_video_capture(True, clear=True)
+                tools = self.tool_registry_factory(env, self.enable_perception)
                 result = self.sandbox.run(
                     code,
                     fresh_namespace(),
                     timeout_s=self.sandbox_timeout_s,
-                    enable_skill_logging=self.enable_skill_io_logging,
+                    enable_skill_logging=log_calls,
                 )
             except Exception as exc:  # noqa: BLE001
                 # Almost certainly the same LLM-side failure repeating; stop
@@ -487,7 +518,7 @@ class SelfImprovementLoop:
                 break
             finally:
                 self._log_executor_io({"mode": "sandbox_result", "attempt": attempts, **_result_log_fields(result)})
-            attempts += 1
+                attempts += 1
 
         task_done = False
         if result.ok:
@@ -582,11 +613,17 @@ class SelfImprovementLoop:
             duration_s=duration,
             evolver_action=evolver_decision.action if evolver_decision else None,
             evolver_skill=evolver_decision.skill_name if evolver_decision else None,
+            evolver_reason=evolver_decision.reason if evolver_decision else None,
             skills_available=len(skills.usable_skills()),
             error_head=(traj.error or "").strip().splitlines()[-1][:200] if traj.error else None,
             is_verification=is_verification,
             video_path=video_path,
             is_validation=is_validation,
+            init_state_index=info.get("init_state_index"),
+            verification_target=verification_target,
+            target_called=any(
+                e.tag == "skill_io" and e.fields.get("skill") == verification_target for e in result.events
+            ) if verification_target else None,
         )
         self.history.trials.append(record)
         # One more structured file per trial: the same summary that ends up
@@ -598,7 +635,6 @@ class SelfImprovementLoop:
             (trial_dir / "meta.json").write_text(json.dumps(asdict(record), indent=2, default=str))
         except Exception:  # noqa: BLE001
             traceback.print_exc()
-        self._current_trial_dir = None
         return traj
 
     # ------------------------------------------------------------------
@@ -648,7 +684,7 @@ class SelfImprovementLoop:
         was never loaded.
         """
         for lib in list(self._skill_libs.values()):
-            for record in list(lib.records.values()):
+            for record in lib.usable_skills():
                 if record.status != SkillStatus.CANDIDATE or not record.source_tasks or record.predefined:
                     continue
                 task_name = record.source_tasks[0]
@@ -657,19 +693,25 @@ class SelfImprovementLoop:
                 except KeyError:
                     continue
 
-                def run_trial_fn(i: int, *, _task: TaskSpec = task) -> bool:
+                def run_trial_fn(i: int, *, _task: TaskSpec = task) -> bool | None:
                     self._verify_seed_counter += 1
-                    traj = self.run_trial(_task, self._verify_seed_counter, round_idx=round_idx, is_verification=True)
+                    traj = self.run_trial(
+                        _task, self._verify_seed_counter, round_idx=round_idx, is_verification=True,
+                        freeze=True, verification_target=record.name,
+                    )
+                    if not self.history.trials[-1].target_called:
+                        return None
                     return traj.success
 
                 status_before = record.status.value
+                attempts_before, successes_before = record.trial_attempts, record.trial_successes
                 self.evolver.verify_skill(record, num_trials=self.verify_num_trials, run_trial_fn=run_trial_fn)
                 self.history.verifications.append(
                     VerificationRecord(
                         round_idx=round_idx,
                         skill_name=record.name,
-                        trials=self.verify_num_trials,
-                        successes=record.trial_successes,
+                        trials=record.trial_attempts - attempts_before,
+                        successes=record.trial_successes - successes_before,
                         status_before=status_before,
                         status_after=record.status.value,
                     )

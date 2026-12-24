@@ -151,7 +151,10 @@ _CLIENT_SKILLS: dict[str, tuple[str, str, str]] = {
     ),
     "goto_pose": (
         "GotoPose",
-        "Move the end-effector to a target pose via inverse kinematics, optionally approaching from directly above first.",
+        "Move to an XYZ target in metres using the grasp quaternion. Positive X extends "
+        "the arm away from its base. To clear space temporarily, prefer a short lateral "
+        "move along Y towards the centre of the workspace. Avoid long forward reaches. "
+        "A positive z_approach performs both the approach and descent in one call.",
         "skill = GotoPose(); skill(pos, quat, z_approach=0.1)",
     ),
     "open_gripper": (
@@ -435,4 +438,19 @@ def register_preset_skills(library: SkillLibrary, *, platform: str = "robosuite"
     )
 
 
-__all__ = ["register_preset_skills"]
+def install_for_tasks(loop, tasks) -> None:
+    """Initialize each distinct run-local library once, before any trial."""
+    from benchmark.presets_libero import register_libero_preset_skills
+
+    registrars = {"libero": register_libero_preset_skills, "robosuite": register_preset_skills}
+    if loop.skill_root_base is None:
+        raise ValueError("Preset runs need an isolated skill directory")
+    loop.skill_root_base.mkdir(parents=True, exist_ok=False)
+    for task in tasks:
+        library = loop.skills_for(task)
+        if not library.records:
+            registrars[task.platform](library, platform=task.platform)
+            library.save()
+
+
+__all__ = ["register_preset_skills", "install_for_tasks"]

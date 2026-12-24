@@ -84,7 +84,7 @@ def _cube_tower_env(seed: int, max_steps: int, *, enable_render: bool = False) -
 
 
 def _libero_env(suite_name: str, task_id: int):
-    """Return an ``env_factory`` closure for one (suite, task_id) LIBERO-PRO
+    """Return an ``env_factory`` closure for one (suite, task_id) LIBERO or LIBERO-PRO
     task -- ``functools.partial`` isn't used here specifically so the
     ``envs.simulators.libero`` import stays deferred to call time (see
     module docstring)."""
@@ -92,11 +92,17 @@ def _libero_env(suite_name: str, task_id: int):
     def factory(seed: int, max_steps: int, *, enable_render: bool = False) -> "BaseEnv":
         from envs.simulators.libero import FrankaLiberoTask
 
-        # LIBERO's own offscreen renderer is always on (``OffScreenRenderEnv``);
-        # ``enable_render`` only gates *this project's* video-capture/camera-tool
-        # wiring, unlike Robosuite where it also toggles the renderer itself.
-        del enable_render
-        return FrankaLiberoTask(suite_name=suite_name, task_id=task_id, privileged=True, max_steps=max_steps, seed=seed)
+        # Video and camera tools need images. Privileged control uses only
+        # object and robot state, so skip per-step RGB and depth in that case.
+        return FrankaLiberoTask(
+            suite_name=suite_name,
+            task_id=task_id,
+            privileged=True,
+            max_steps=max_steps,
+            seed=seed,
+            enable_render=enable_render,
+            use_camera_obs=enable_render,
+        )
 
     return factory
 
@@ -105,7 +111,7 @@ def _libero_env(suite_name: str, task_id: int):
 # see the module docstring for why.
 _CUBE_MANIPULATION_SKILL_GROUP = "cube_manipulation"
 
-# Same idea for the LIBERO-PRO tasks below: one shared skill_group across
+# Same idea for the LIBERO and LIBERO-PRO tasks below: one shared skill_group across
 # every LIBERO tabletop pick-place task, easy (single, unambiguous target
 # object) to hard (target disambiguated only by its spatial relation to
 # other objects, requiring the Executor to actually reason/compute over
@@ -170,34 +176,29 @@ _REGISTRY: dict[str, TaskSpec] = {
         platform="robosuite",
         skill_group=_CUBE_MANIPULATION_SKILL_GROUP,
     ),
-    "libero_object_0": TaskSpec(
-        name="libero_object_0",
-        env_factory=_libero_env("libero_object", 0),
-        fallback_task_prompt="",
-        max_steps=4000,
-        difficulty=0,
-        platform="libero",
-        skill_group=_LIBERO_TABLETOP_SKILL_GROUP,
-    ),
-    "libero_object_1": TaskSpec(
-        name="libero_object_1",
-        env_factory=_libero_env("libero_object", 1),
-        fallback_task_prompt="",
-        max_steps=4000,
-        difficulty=0,
-        platform="libero",
-        skill_group=_LIBERO_TABLETOP_SKILL_GROUP,
-    ),
-    "libero_spatial_0": TaskSpec(
-        name="libero_spatial_0",
-        env_factory=_libero_env("libero_spatial", 0),
-        fallback_task_prompt="",
-        max_steps=4000,
-        difficulty=1,
-        platform="libero",
-        skill_group=_LIBERO_TABLETOP_SKILL_GROUP,
-    ),
 }
+
+# The original suites and the PRO perturbations share the same controller,
+# task language source, scorer and skill library. Only the suite and index
+# passed to the installed benchmark change.
+for _suite, _index, _difficulty in (
+    ("libero_object", 0, 0),
+    ("libero_object", 1, 0),
+    ("libero_spatial", 0, 1),
+    ("libero_object_swap", 0, 1),
+    ("libero_object_task", 0, 1),
+    ("libero_spatial_swap", 0, 1),
+):
+    _name = f"{_suite}_{_index}"
+    _REGISTRY[_name] = TaskSpec(
+        name=_name,
+        env_factory=_libero_env(_suite, _index),
+        fallback_task_prompt="",
+        max_steps=4000,
+        difficulty=_difficulty,
+        platform="libero",
+        skill_group=_LIBERO_TABLETOP_SKILL_GROUP,
+    )
 
 
 def get_task(name: str) -> TaskSpec:

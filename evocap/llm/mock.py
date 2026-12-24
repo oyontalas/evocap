@@ -160,7 +160,8 @@ class MockLLMClient:
         seed = mock_context.seed if mock_context else 0
         attempt = mock_context.attempt if mock_context else 0
         ctx_chars = mock_context.context_chars if mock_context else 0
-        rng = random.Random((hash(task_name) & 0xFFFF) ^ seed ^ (attempt * 7919))
+        # Python salts hash(str) per process. A string seed keeps mock errors reproducible.
+        rng = random.Random(f"{task_name}:{seed}:{attempt}")
         p_bug = _bug_probability(ctx_chars)
         if self.bug_modes and rng.random() < p_bug:
             _name, transform = rng.choice(self.bug_modes)

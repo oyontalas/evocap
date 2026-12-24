@@ -2,6 +2,7 @@ from envs.tasks.base import CodeExecutionEnvBase
 EMPTY_CODE = ""
 
 DEBUG_CODE = """
+from evocap.paths import ROOT
 import numpy as np
 import PIL.Image as Image
 
@@ -12,11 +13,14 @@ ee_quat = np.asarray(ee_quat, dtype=np.float64).copy()
 ee_pos[1] += 0.12
 goto_pose(ee_pos, ee_quat)
 
+debug_dir = ROOT / "logs/libero/debug_grasping"
+debug_dir.mkdir(parents=True, exist_ok=True)
+
 object_name = "basket"
 mask_pc_dict = get_object_3d_points_and_masks_from_language(object_name, use_multiview=True)
-np.save(f"/home/karimelrafi/hyrl_release/HyRL/debug_grasping_mar12/object_pc_points_world.npy", mask_pc_dict["points_3d"])
+np.save(debug_dir / "object_pc_points_world.npy", mask_pc_dict["points_3d"])
 filtered_points, _ = filter_noise(mask_pc_dict["points_3d"])
-np.save(f"/home/karimelrafi/hyrl_release/HyRL/debug_grasping_mar12/object_pc_points_world_filtered.npy", filtered_points)
+np.save(debug_dir / "object_pc_points_world_filtered.npy", filtered_points)
 
 
 obs = get_observation()
@@ -36,12 +40,12 @@ def _overlay_mask_red(rgb_array, mask_array, alpha=0.4):
 ext_rgb = obs["agentview"]["images"]["rgb"]
 wrist_rgb = obs["robot0_eye_in_hand"]["images"]["rgb"]
 
-Image.fromarray(ext_rgb).save(f"/home/karimelrafi/hyrl_release/HyRL/debug_grasping_mar12/external_cam.png")
-Image.fromarray(wrist_rgb).save(f"/home/karimelrafi/hyrl_release/HyRL/debug_grasping_mar12/wrist_cam.png")
-_overlay_mask_red(ext_rgb, mask_pc_dict["agentview_mask"]).save(f"/home/karimelrafi/hyrl_release/HyRL/debug_grasping_mar12/external_cam_obj_mask.png")
-_overlay_mask_red(wrist_rgb, mask_pc_dict["wrist_mask"]).save(f"/home/karimelrafi/hyrl_release/HyRL/debug_grasping_mar12/wrist_cam_obj_mask.png")
-_overlay_mask_red(wrist_rgb, wrist_sam3_mask["mask"]).save(f"/home/karimelrafi/hyrl_release/HyRL/debug_grasping_mar12/wrist_cam_sam3_mask.png")
-_overlay_mask_red(ext_rgb, agentview_sam3_mask["mask"]).save(f"/home/karimelrafi/hyrl_release/HyRL/debug_grasping_mar12/external_cam_sam3_mask.png")
+Image.fromarray(ext_rgb).save(debug_dir / "external_cam.png")
+Image.fromarray(wrist_rgb).save(debug_dir / "wrist_cam.png")
+_overlay_mask_red(ext_rgb, mask_pc_dict["agentview_mask"]).save(debug_dir / "external_cam_obj_mask.png")
+_overlay_mask_red(wrist_rgb, mask_pc_dict["wrist_mask"]).save(debug_dir / "wrist_cam_obj_mask.png")
+_overlay_mask_red(wrist_rgb, wrist_sam3_mask["mask"]).save(debug_dir / "wrist_cam_sam3_mask.png")
+_overlay_mask_red(ext_rgb, agentview_sam3_mask["mask"]).save(debug_dir / "external_cam_sam3_mask.png")
 """
 
 PICK_X_PLACE_IN_BASKET_CODE = """
@@ -165,10 +169,6 @@ while True:
         # goto_pose(shifted_basket_pos, target_quat)
         query_str = "Is the " + object_name + " in the basket?"
         response = query_VLM_yes_no(query_str, use_multiview=use_multiview_img)
-        # obs = get_observation()
-        # wrist_rgb = obs["robot0_eye_in_hand"]["images"]["rgb"]
-        # import PIL.Image as Image
-        # Image.fromarray(wrist_rgb).save(f"/home/karim/hyrl_alt2/HyRL/debug_grasping_feb21/wrist_rgb.png")
         if response:
             break
         else:
