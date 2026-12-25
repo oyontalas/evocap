@@ -1,565 +1,368 @@
-# EvoCAP
+# SelfCAP: a self-improving Code-as-Policy system
 
-**EvoCAP** is a self-evolving Code-as-Policy (CaP) system for robot manipulation
--- or, more precisely, what we call **Skill-as-Policy**: the unit the LLM and
-the Python interpreter share isn't arbitrary generated code, but a **skill**
--- a small, named Python **class** (constructor-injected with the atomic
-tools / lower-level skills it depends on, `__call__` for its logic) with a
-mandatory purpose/usage/examples docstring header, persisted as its own
-importable Python **package** (`<skill_name>/__init__.py`) that generated
-code can `import` directly. That header is simultaneously the prompt text an
-LLM reads and the module's own docstring, so skills are compatible with both
-an LLM's understanding and a Python interpreter's execution by construction,
-not by convention.
+The `selfcap` branch of EvoCAP builds on the CaP-X robotics environments
+and benchmark. Its multi-agent loop adapts **EvolveR**'s approach to
+learning from previous attempts. See [third-party notices](THIRD_PARTY.md)
+for upstream versions, licenses and local resource mappings.
 
-An LLM (the **Executor**) generates high-level plans as executable Python code
-on the fly, calling atomic tools and previously-distilled skills by name; a
-self-evolving **Evolver** distills reusable low-level skills from successful
-trials into a hierarchical, governed **skill library**. That same library
-also carries natural-language principles (guiding and cautionary) distilled
-from both successes and failures, as `TEXT`-kind skill records alongside the
-`CODE`-kind ones -- "skill" is deliberately an abstract concept covering
-both. The library is fed back into every future planning call, closing a
-self-improvement loop -- validated end-to-end on a suite of Robosuite/Franka
-manipulation tasks, including a new, harder **3-cube ordered tower** task
-designed specifically to require skill composition.
-
-This is a sibling project to `secap`/`selfcap` in this workspace (built from
-scratch under a new name, not a fork), reusing `cap-x`'s Robosuite
-environments/control stack where sensible but with a fully interface-based,
-modular architecture and a different agent split (Executor / Evolver, with the
-Evolver additionally responsible for real-time distillation, robustness
-verification, and skill-library governance). See `REPORT.md` for experimental
-results.
+- SelfCAP [adapts the gym and benchmark](#whats-copied-from-cap-x-and-whats-different) from CaP-X.
+  `benchmark` keeps only *what task needs to be done* -- cap-x's tier
+  axis (privileged / high-level-visual / reduced / exampleless / skill-library
+  / multi-turn / hillclimb-ensemble) is dropped.
+- cap-x's agent framework (code-generation loop, visual/control APIs) is
+  copied directly as the starting point; three new agents implement the
+  self-improvement loop on top of it: **Executor**, **Summarizer**,
+  **Orchestrator**.
+- The experience-accumulation/reflection/elevation methodology is adapted
+  from **EvolveR**'s experience lifecycle (rollout -> distill -> store ->
+  retrieve), reimplemented against a lightweight local store instead of
+  EvolveR's Milvus vector DB.
+- The basic experiment targets 3 `robosuite`/Franka tasks (`cube_lift`,
+  `cube_stack`, `cube_restack`) via the **privileged**, ground-truth-state
+  control API -- no perception servers, CPU-only, and a deterministic
+  **mock LLM** by default so it runs fully offline.
 
 ## Architecture
 
 ```
-                    ┌─────────────────────────────────────────────┐
-                    │                LLMClient (interface)         │
-                    │   RealLLMClient (ARK/glm-5.2)  |  MockLLMClient│
-                    └───────────────┬───────────────┬─────────────┘
-                                    │               │
-                     ┌──────────────▼───┐   ┌───────▼──────────┐
-                     │   ExecutorAgent   │   │      Evolver       │
-                     │ generate_code /   │   │ propose/govern/    │
-                     │ debug_fix         │   │ verify skills       │
-                     └────────┬──────────┘   └─────────┬──────────┘
-                              │                          │
-                    ┌─────────▼──────────────────────────▼─────────┐
-                    │      SelfImprovementLoop (orchestrator)        │
-                    └───┬─────────────┬─────────────┬───────────┬──┘
-                        │             │             │           │
-                 ┌──────▼───┐ ┌───────▼──────┐ ┌────▼──────────────┐ ┌───▼────────────┐
-                 │ ToolRegistry│ │ InProcessSandbox│ │SkillLibrary        │ │TrajectoryStore  │
-                 │ (atomic API)│ │(exec + logging) │ │(CODE + TEXT skills,│ │(raw trial log,  │
-                 └──────┬───┘ └──────────────┘ │ hierarchical)      │ │ offline analysis)│
-                        │                       └────────────────────┘ └─────────────────┘
-                 ┌──────▼───────────────┐
-                 │ FrankaControlPrivilegedApi│
-                 │ (get_object_pose, goto_pose,│
-                 │  sample_grasp_pose, ...)   │
-                 └──────┬───────────────┘
-                        │
-                 ┌──────▼───────────────┐
-                 │ Robosuite/MuJoCo envs  │
-                 │ cube_lift / cube_stack /│
-                 │ cube_restack / cube_tower│
-                 └────────────────────────┘
+ExecutorAgent            SummarizerAgent
+(generate code)          (debug_fix / abstract_skill / distill_experience)
+      |                          ^      |                    |
+      v                          |      v                    v
+ selfcap.envs (cap-x gym)  <-- code --  SkillLibrary   ExperienceManager
+      |                                  (promoted           (principles +
+      v                                   functions)          trajectories,
+ selfcap.integrations                                         TF-IDF
+ (privileged control API,                                     retrieval)
+  local IK against MuJoCo)
+      ^
+      |
+SelfCapOrchestrator ties all of the above into one loop (selfcap/agents/orchestrator.py)
 ```
 
-Every subsystem is defined behind an ABC/Protocol in `evocap/core/interfaces.py`
-(`LLMClient`, `ToolInterface`, `SkillLibraryInterface`, `SandboxInterface`,
-`TrajectoryStoreInterface`, `ExecutorInterface`, `EvolverInterface`), so any
-implementation is swappable without touching callers -- e.g. `EVOCAP_MODEL=mock`
-switches the entire system to a deterministic offline LLM with zero code
-changes anywhere else.
+For each `(iteration, task)`:
 
-### Package map
+1. Retrieve the promoted **skills** (`selfcap/skills/library.py`) and
+   **experience principles** (`selfcap/experience/manager.py`) relevant to
+   the task.
+2. `ExecutorAgent.generate_code` writes code using the task prompt + API
+   docs + that retrieved context (`selfcap/agents/executor.py`).
+3. Run the code against the copied cap-x gym env
+   (`selfcap.envs.tasks.base.CodeExecutionEnvBase`).
+4. On failure, `SummarizerAgent.debug_fix` proposes a correction and the
+   trial is retried (bounded number of attempts) against a freshly-reset
+   env with the same seed (`selfcap/agents/summarizer.py`).
+5. `SummarizerAgent.distill_experience` turns the resolved trajectory into
+   a guiding/cautionary principle, deduplicated-by-merge against existing
+   principles (EvolveR-style reflection).
+6. On success, `SummarizerAgent.abstract_skill` checks whether the code is
+   worth promoting into the shared, evolving skill library.
 
-| Package | Responsibility |
-|---|---|
-| `evocap.core` | Dependency-free shared types (`ToolSpec`, `TaskSpec`, `Trajectory`, `SkillRecord`, `SkillKind`, `SkillDoc`, ...) + interfaces. Depends on nothing of EvoCAP's own -- and, notably, never on a simulator/platform. |
-| `evocap.llm` | `RealLLMClient` (ARK/OpenAI-compatible), `MockLLMClient` (deterministic offline), `LLMRouter` dispatching between them. |
-| `evocap.prompts` | Every prompt template/builder/parser used by `executor`/`evolver`/`experience`, in one place. |
-| `evocap.sandbox` | `InProcessSandbox`: isolated stdout/stderr capture, `SIGALRM` timeout, structured `log(tag, **fields)` event capture, transparent per-skill I/O logging toggle. |
-| `evocap.skills` | Hierarchical `SkillLibrary`: AST-based class extraction (`extract_skill_class`) + dependency graph (`SkillGraph`) + hierarchy levels, per-skill *package-directory* persistence, TF-IDF similarity (`TextIndex`) for dedup. Handles both `CODE`-kind skills (constructor-injected classes) and `TEXT`-kind skills (pure natural-language principles) through one store. Only defines the data structure -- the actual skill *packages* live in the repo-level `evocap/skills/` directory (see below), not inside this Python package. |
-| `evocap.experience` | `TrajectoryStore` (raw trial history, for offline batch analysis) + `TrajectoryAnalyzer` (offline batch clustering -> LLM hypotheses). Real-time principle distillation/retrieval lives on `SkillLibrary` instead (see above). |
-| `evocap.executor` | `ExecutorAgent`: turns (task prompt, skill docs, retrieved principles) into code; `debug_fix` on sandbox exceptions. |
-| `evocap.evolver` | `Evolver`: propose-skill / governance (create vs. modify vs. reject, with a strict LLM rubric) / robustness verification (repeated real trials before promotion). Proposes classes, not bare functions. |
-| `evocap.agents` | `SelfImprovementLoop`: the runtime tying every subsystem together into the per-trial and per-round loop. Task/platform-agnostic: takes a `task_lookup` callable and a `tool_registry_factory` callable from its caller rather than importing a concrete task registry or tool package itself. |
+All of this is orchestrated by `SelfCapOrchestrator`
+(`selfcap/agents/orchestrator.py`); see `scripts/run_basic_experiment.py` for
+the runnable entry point.
 
-Everything above (`evocap.*`) is task- and simulator-agnostic core: it never
-imports Robosuite, MuJoCo, a concrete task registry, or any perception-model
-package. Everything that *does* depend on a specific simulator/platform or on
-heavy model runtimes lives **outside** the `evocap.evocap` package, as
-separate sibling top-level packages at the repo root -- not nested under an
-`evocap.` prefix, since the repository root is already named `evocap` -- so
-the core stays swappable to a different platform without touching it:
+## What's copied from cap-x, and what's different
 
-| Top-level package/dir | Responsibility |
-|---|---|
-| `benchmark` | `TaskSpec` registry (`benchmark.tasks`) for the Robosuite cube tasks plus a second platform, LIBERO-PRO (`libero_object_0`/`libero_object_1`/`libero_spatial_0`); each carries a `platform` (sim/real backend, e.g. `"robosuite"`/`"libero"`) and `skill_group` (defaults to the task name; the 4 cube tasks share `"cube_manipulation"`, the 3 LIBERO tasks share `"tabletop_pick_place"`) used to key its skill library. Also hand-authored preset skills (`benchmark.presets`/`benchmark.presets_libero`), the per-platform `ToolRegistry` factories (`benchmark.tool_registry`) that `SelfImprovementLoop` is wired up with, and offline-mock fixtures (`benchmark.mock_fixtures`) -- everything task/platform-specific that entry-point scripts need but core `evocap` must not import. |
-| `tools` | Concrete `ToolRegistry` builders. `tools.base` (generic `ToolRegistry`/`RegisteredTool`), `tools.perception_services` (platform-agnostic HTTP clients wrapped as tools: `segment_object`, `estimate_depth`, `caption_image`, `caption_video`), `tools.robosuite.privileged`/`.camera` (Robosuite/MuJoCo-specific control + camera tools), `tools.libero.privileged` (LIBERO-PRO privileged control tools). Core `evocap` code depends only on `tools.base.ToolRegistry`'s interface; entry-point scripts wire concrete registries together. |
-| `envs` | Robosuite/Franka *and* LIBERO-PRO/Franka simulator environments (reused/extended from `cap-x`/`selfcap`), including the new `robosuite_cubes_tower.py`. Robosuite and LIBERO need mutually incompatible robosuite forks in one venv -- see "A second platform: LIBERO-PRO" below -- so `envs/simulators/__init__.py` (and every `env_factory` closure in `benchmark.tasks`) imports each platform's env class lazily/defensively rather than unconditionally at module top. |
-| `integrations` | Privileged (ground-truth) control APIs for both platforms (reused from `cap-x`/`selfcap`, Robosuite's extended to 3-cube support) plus `integrations.vision`: thin HTTP clients (`sam3`, `depth_anything3`, `captioning`) for the real perception services below. |
-| `utils` | Misc helpers (camera/video/depth utilities, execution logging, ...) reused internally by `envs`/`integrations`, inherited wholesale from `cap-x`/`selfcap`. |
-| `evocap/serving` | Standalone, dependency-isolated FastAPI launchers for the perception services (`launch_sam3_server.py`, `launch_da3_server.py`, `launch_caption_server.py`) -- see "Perception services" below. |
-| `evocap/skills` | The persistent, on-disk skill library (package-per-skill directories) -- see next section. |
+The following modules in `selfcap/` derive from CaP-X.
 
-`tools`, `envs`, `integrations`, and `utils` are each installed as their own
-top-level Python package (see `pyproject.toml`'s
-`[tool.setuptools.packages.find]`), importable as e.g. `from tools.robosuite
-import camera`, `from envs.base import BaseEnv` -- never `from evocap.tools`
-or `from evocap.envs`.
+- `envs/` -- the gym (`base.py`, `tasks/base.py` `CodeExecutionEnvBase`,
+  `trial.py`, `launch.py`, `runner.py`, `simulators/`, `configs/`,
+  `adapters/`, `scripts/`).
+- `integrations/` -- perception/control APIs (Franka privileged +
+  non-privileged, R1Pro, motion utilities).
+- `llm/client.py` -- the OpenAI-compatible model-query client (ensembles,
+  providers, etc.), used as-is when running with a real model.
+- `skills/` -- the evolving skill-library extraction/promotion mechanism.
+- `utils/` -- shared helpers (code extraction, logging, video, camera/depth
+  utilities, etc.).
 
-### The `evocap/skills/` skill library (repo-level, persistent)
+SelfCAP adds these modules under `selfcap/`.
 
-Skills are **not** stored inside the `evocap` Python package, scoped to one
-`runs/<name>/` directory, or (by default) scoped to one task name. They
-live at the repository root, one flat directory per `(platform,
-skill_group)` combination -- and `skill_group` is a *task category*, not
-necessarily a single task: `benchmark.tasks`' four cube-manipulation
-`TaskSpec`s (`cube_lift`/`cube_stack`/`cube_restack`/`cube_tower`) all set
-`skill_group="cube_manipulation"`, so they read from and write to *one
-shared* library, not four isolated ones. Each `skill_group` directory holds
-one **package subdirectory** per skill:
+- `benchmark/tasks.py` -- task-goal-only registry (see above); no tiers.
+- `agents/{base,executor,summarizer,orchestrator}.py` -- the three new
+  agents.
+- `experience/{manager,embeddings,prompts}.py` -- the EvolveR-inspired
+  experience lifecycle (see below).
+- `llm/mock.py` + `llm/router.py` -- the offline mock LLM and the
+  mock/real dispatcher, so the whole loop runs with no network access.
 
-```
-evocap/skills/<platform>/<skill_group>/
-    <skill_name>/
-        __init__.py        # module docstring = purpose/usage/examples (the
-                            # LLM-facing prompt text) + class definition +
-                            # trailing `SKILL_CLASS = <ClassName>`
-    _hierarchy.json         # dependency levels + status + provenance -- for the
-                             # Evolver only, never shown to the Executor
-```
+Deliberately **substituted**, and why (both documented in-line at the point
+of substitution):
 
-Every skill is a Python **class**, always following the same interface:
+- **Local IK instead of remote PyRoKi** (`integrations/motion/local_ik.py`).
+  cap-x's privileged control API solves IK by calling a separate PyRoKi HTTP
+  server (JAX-based nonlinear least squares). That requires standing up a
+  second process and a `jax`/`jaxls`/`robot_descriptions` dependency chain.
+  This project instead solves IK in-process with a damped-least-squares
+  (Levenberg-Marquardt) Jacobian solver against the same MuJoCo model the
+  env already has loaded, using MuJoCo's own `get_body_jacp`/`get_body_jacr`
+  bindings. Same call signature, so `control_privileged.py` only differs by
+  which solver factory it calls. Set `SELFCAP_USE_REMOTE_PYROKI=1` to use
+  cap-x's original remote-server path instead (requires launching
+  `selfcap.serving.launch_pyroki_server` separately, with `jax` installed).
+- **TCP offset recalibrated for the local solver's end-effector body.**
+  cap-x's `FrankaControlPrivilegedApi._TCP_OFFSET = [0, 0, -0.107]` was
+  calibrated for whatever end-effector link cap-x's remote PyRoKi solver
+  targets. Our local IK solves directly for the `gripper0_right_eef` MuJoCo
+  body, which (per this project's vendored MuJoCo model) sits only ~1.14cm
+  from the fingertip midpoint, not ~10.7cm. Reusing cap-x's constant
+  unmodified made every grasp close ~9.6cm above the target object (100%
+  silent failure -- confirmed even with cap-x's own verified `oracle_code`).
+  Recalibrated to `-0.0114` by directly measuring the offset between
+  `gripper0_right_eef` and the `gripper0_right_finger_jointN_tip` bodies at
+  a neutral pose. **Only `FrankaControlPrivilegedApi` was recalibrated** --
+  the many other, unrunnable-in-this-lean-setup API classes
+  (`nut_assembly_privileged.py`, `two_arm_lift_privileged.py`,
+  `handover_privileged.py`, etc.) still carry cap-x's original `-0.107` and
+  would need the same recalibration before use with local IK.
+- **Larger `move_to_joints_blocking` step budget for privileged control**
+  (`control_privileged.py._solve_and_move`, 250 steps instead of the shared
+  low-level default of 100). cap-x's remote solver warm-starts from a
+  smooth nonlinear least-squares trajectory that stays close to the
+  previous joint configuration; our simpler per-call DLS solve can land on
+  a different periodic branch of a revolute joint for large pose changes
+  (e.g. pick -> place), needing a bigger single joint swing than the
+  default budget reliably tracks.
+- Lazy-loaded `open3d` (only needed for one oriented-bounding-box helper,
+  not the core control loop) and defensive `try/except` around every API
+  import that needs `jax`/`torch` (`integrations/__init__.py`), so the
+  package imports cleanly without those installed.
+- `pyproject.toml` pins `mujoco==3.5.0` to match the `robosuite`
+  fork's `mj_fullM` call signature (newer `mujoco` changed that API).
 
-```python
-class StackOn:
-    """<purpose/usage/examples docstring>"""
-
-    def __init__(self, get_object_pose, goto_pose, open_gripper, close_gripper):
-        # constructor injection: every param name is either a real atomic
-        # tool's name or another already-registered skill's class name.
-        self.get_object_pose = get_object_pose
-        ...
-
-    def __call__(self, top: str, base: str) -> bool:
-        ...  # the skill's logic, using only self.<dependency>(...) calls
-
-SKILL_CLASS = StackOn
-```
-
-`SkillLibrary.inject_into_namespace(namespace, atomic_tools=tools.as_callables())`
-loads each skill's `__init__.py` as a real module (`exec` into a fresh
-`types.ModuleType`, registered in `sys.modules` so intra-package imports
-work) and binds the **class itself** -- never a pre-built instance -- into
-the sandbox namespace, keyed by its PascalCase `class_name` (e.g.
-`namespace["StackOn"] = StackOn`, not `namespace["stack_on"] = <instance>`).
-Generated code is responsible for constructing an instance itself via
-constructor injection, exactly as every skill's own `usage` doc describes,
-then calling it -- **except** any constructor parameter whose name matches a
-real atomic tool, which is auto-filled for free (patched onto `__init__` at
-load time, see `_wrap_init_with_tool_defaults`): `StackOn`'s 4 dependencies
-above are *all* atomic tools, so it's actually zero-argument-constructible,
-`skill = StackOn(); skill("green", "blue")`. Only a dependency on *another
-skill* (e.g. `LocalizeObject3D(localize_object_point_cloud=...)`) still
-requires the LLM to construct-and-pass an instance itself -- and this is the
-*only* kind of dependency `SkillLibrary.get_skill_docs()`'s "Depends on" line
-ever lists, precisely so the raw, platform-specific tool interface never
-needs to be known/named by the LLM at all, keeping the skill abstraction the
-sole thing generated code ever has to reason about (and keeping code
-platform-agnostic in the process):
-
-```python
-# StackOn's dependencies are all atomic tools -> zero-argument construction.
-skill = StackOn()
-skill("green", "blue")
-
-# LocalizeObject3D's one dependency is another *skill* -> construct-and-pass.
-point_cloud_skill = LocalizeObjectPointCloud()  # also all-atomic-tool, zero-arg
-localizer = LocalizeObject3D(localize_object_point_cloud=point_cloud_skill)
-pos = localizer("red cube")
-```
-
-This is deliberate, not an oversight: it's what lets generated code actually
-*operate on classes* -- hold an instance across multiple calls, pass one
-skill's instance into another skill's constructor to compose them, reuse an
-instance across several object names in a loop, etc. -- instead of only ever
-invoking an opaque pre-made callable, while never forcing the LLM to learn or
-repeat a raw tool's name just to wire up a skill that merely wraps it.
-Binding by `class_name` rather than the skill's snake_case `name` also
-sidesteps a namespace collision: an L1 client skill's `name` is often
-identical to the atomic tool it wraps (e.g. both `mask_to_world_points`), so
-binding under `name` would silently shadow the raw tool function
-`tools.bind_into_namespace` already bound; every atomic tool therefore stays
-directly callable, unshadowed, alongside every skill class (though generated
-code should never need to call one directly -- every atomic tool already has
-a same-named, zero-argument L1 skill wrapper). A constructor parameter that
-can't actually be resolved when generated code tries to build a skill just
-raises a normal `NameError`/`KeyError` inside the sandbox -- the same kind of
-bug `ExecutorAgent.debug_fix` already retries against, not a separate
-injection-time failure mode.
-
-This is deliberate, not incidental:
-
-- **A real, importable Python package** -- `evocap/skills/<platform>/<group>/<name>/`
-  is a normal package directory; generated code (or a human) can
-  `import <name>` directly, not just have it `exec`'d into a namespace by the
-  library.
-- **Persistent across runs** -- by default every `run_training.py` invocation
-  reads from and writes back to the *same* `evocap/skills/<platform>/<skill_group>/`
-  folder, so skills genuinely accumulate as a long-lived memory rather than
-  starting from scratch each run.
-- **Shared across a task category, not siloed per task name** -- a skill
-  distilled from a `cube_lift` trial (e.g. `pick_and_lift`) is immediately
-  available to a `cube_stack`/`cube_tower` trial in the very next round of
-  the *same* run, since they all resolve to the same
-  `evocap/skills/robosuite/cube_manipulation/` library
-  (`SelfImprovementLoop._skill_libs` caches one `SkillLibrary` instance per
-  `(platform, skill_group)`, not per task name). This is also what makes the
-  `VERIFIED -> STABLE` promotion rule (reused across >= 2 *distinct* tasks,
-  see `Evolver`) meaningful in practice, rather than something that can
-  never actually trigger in isolated per-task libraries -- confirmed with a
-  mock-LLM run: a `stack_on` skill created from a `cube_stack` trial got
-  reused and `modify`-governed by a later `cube_tower` trial, ending up
-  `stable` with `tasks=['cube_stack', 'cube_tower']`.
-- **Human-inspectable** -- every skill's `__init__.py` is a plain,
-  readable/importable file you can open directly; nothing about the library
-  requires tooling to view.
-- **Easy to reset or fork by hand** -- rename or delete a `skill_group`
-  folder to start a fresh extraction from nothing, or copy it elsewhere to
-  branch an experiment, without touching any code.
-- **Hierarchy is metadata, not prompt content** -- `_hierarchy.json` records
-  each skill's dependency level (for the Evolver's "use as few levels as
-  possible" governance decisions); `SkillLibrary.get_skill_docs()`, the text
-  actually shown to the Executor, never mentions the level number.
-- **Predefined atomic skills are protected** -- a hand-authored skill can be
-  marked `predefined=True`, which makes `SkillLibrary` refuse any Evolver
-  attempt to modify, deprecate, or remove it (the Evolver falls back to
-  proposing a new skill instead).
-- **Concrete input/output examples, not just prose** -- a `SkillDoc`'s
-  `examples` field holds doctest-style `>>> skill(...)` / expected-output
-  lines, shown to both the LLM (as part of the docstring) and usable as an
-  offline sanity check.
-- **One store for code and text** -- a `TEXT`-kind `SkillRecord` (a
-  distilled guiding/cautionary principle, no associated code) is persisted
-  in this same directory, alongside `CODE`-kind skills, sharing the same
-  `_hierarchy.json` bookkeeping and `trial_successes`/`trial_attempts`
-  credit assignment; it's just never instantiated/bound into a namespace,
-  only ever rendered into the Executor's prompt.
-
-### The self-improvement loop (per trial)
-
-1. Reset a fresh env instance for `(task, seed)`; build the atomic-tool
-   registry for this episode via the injected `tool_registry_factory`
-   (tools bind to one env instance each).
-2. Retrieve context: hierarchy-ordered skill docs (`SkillLibrary.get_skill_docs`)
-   + retrieved `TEXT`-kind principles (`SkillLibrary.retrieve_principles`)
-   for this task -- both served by the same library.
-3. `ExecutorAgent.generate_code` produces code; run it in the sandbox with
-   every usable `CODE`-kind skill's *class* bound (by class name, not yet
-   instantiated) into the exec namespace, so generated code can construct
-   and call previously-distilled skills itself via constructor injection. A
-   skill whose dependencies are all atomic tools needs zero constructor
-   arguments (auto-wired, see above); only a dependency on another skill
-   needs to be constructed and passed explicitly -- the raw atomic tools
-   themselves are never something generated code needs to know by name.
-4. On a sandbox exception, `ExecutorAgent.debug_fix` retries (bounded) against
-   the captured stderr.
-5. Success = `sandbox.ok AND env.task_completed()` -- a script can exit
-   cleanly without ever completing the physical task.
-6. Record the trajectory; distill one real-time principle (guiding or
-   cautionary) into the skill library via `SkillLibrary.upsert_principle`;
-   on success, hand the trajectory to the `Evolver` to propose/govern a
-   new-or-modified `CODE` skill.
-7. Periodically, re-run each still-`candidate` skill's originating task a few
-   more times through the *same* full pipeline (fresh env + Executor +
-   sandbox, never a synthetic direct call) to accumulate the repeated-trial
-   evidence needed to promote it to `verified`/`stable`.
-
-The Executor is also the mechanism used for **validation**: `run_trial(...,
-freeze=True)` runs the identical pipeline (full context, sandbox execution)
-but skips both principle distillation and Evolver governance afterwards, so
-it never changes the thing it's measuring. `SelfImprovementLoop.run_validation`
-wraps this to run a batch of held-out seeds per task and report a
-per-task/overall success rate -- `run_training.py --val-seeds-per-task N`
-runs this automatically right after training and prints train-vs-val numbers.
-
-### Skill governance (the Evolver)
-
-For every successful trial:
-
-1. **`propose_skill`** -- ask the LLM whether the trial's code contains a
-   sufficiently abstract, reusable routine (parameterized, not hardcoding
-   this trial's exact object names, and ideally task-*type*-scoped rather
-   than one skill per tiny action), and if so, extract it as a Python
-   **class**: a PascalCase name, constructor injection for every atomic
-   tool/skill dependency, a `__call__` holding the logic.
-2. **Governance** -- search the library (TF-IDF over name + purpose + usage)
-   for similar existing skills; if any are close enough, ask the LLM to apply
-   a strict rubric: `REJECT` if an existing skill already covers this exactly,
-   `MODIFY <name>` if a minimal, non-breaking change to an existing skill
-   would cover both, else `CREATE_NEW`. Any `MODIFY` resets the skill back to
-   `candidate` status (code changed -> robustness evidence no longer applies).
-3. **`write_skill_doc`** -- for new skills, write the mandatory
-   purpose/usage/examples header, which doubles as the skill package's own
-   module docstring (so it's simultaneously the LLM-facing prompt text and a
-   normal importable, human-readable module) -- including concrete
-   doctest-style input/output examples.
-
-Skills carry a lifecycle: `candidate -> verified -> stable` (promoted once
-`Evolver.verify_skill`'s repeated-trial success rate clears a threshold, and
-`stable` once reused across >= 2 distinct tasks) or `deprecated`. A
-`SkillGraph` (plain dict-based DAG, no external dependency) computes each
-skill's hierarchy level (`1 + max(level of dependencies)`; atomic tools are
-level 0) purely from AST-extracted call names -- this is what let a real
-training run in practice grow a level-3 `build_tower` skill on top of a
-level-1 `stack_on_top` skill (see `REPORT.md`).
-
-### Perception services + the preset localization skill
-
-Real perception (segmentation, depth, captioning) runs as separate services,
-each with an absolute-path reference to its own weights (never copied into
-this repo), exposed to the Executor as ordinary atomic tools -- and also as
-**predefined L1 client skills** in the skill library, indistinguishable
-from control skills. Three real models are wired up this way, each its own
-out-of-process FastAPI service in `evocap/serving/` (outside `evocap.evocap`,
-since these launcher scripts are machine-specific: absolute weight paths,
-heavy deps -- `torch`, `depth_anything_3`, `transformers`, `sam3` -- that live
-only in the environment that launches the service, never in `evocap`'s own
-venv):
-
-| Service | Model | Weights (absolute path, this machine) | Launcher | Client / atomic tool | L1 client skill |
-|---|---|---|---|---|---|
-| Segmentation | SAM3 (`sam3.pt`) | `selfcap/checkpoints/sam3/sam3.pt` | `vllm-env/bin/python evocap/serving/launch_sam3_server.py --port 8114` | `integrations.vision.sam3` -> `segment_object` | `SegmentObject` |
-| Monocular depth | Depth Anything 3 (`DA3MONO-LARGE`) | `dl/depth-anything/DA3MONO-LARGE` | `vllm-env/bin/python evocap/serving/launch_da3_server.py --port 8115` | `integrations.vision.depth_anything3` -> `estimate_depth` | `EstimateDepth` |
-| Image/video captioning | Qwen3.5-2B | `dl/Qwen/Qwen3.5-2B` | `vllm-env/bin/python evocap/serving/launch_caption_server.py --port 8117` | `integrations.vision.captioning` -> `caption_image` / `caption_video` | `CaptionImage` / `CaptionVideo` |
-
-Each launcher is a small, self-contained FastAPI service (one model resident
-in memory, one HTTP endpoint) designed to all run from the *same* conda
-environment (`vllm`, which already has `torch`/`sam3`/`transformers`) --
-`evocap`'s own venv only ever talks to them over HTTP and never imports
-`torch`. All three were verified end-to-end against real models/weights (not
-mocked): SAM3 segmenting synthetic scenes, DA3 running real monocular
-inference, and Qwen3.5-2B producing accurate one-line captions of a
-synthetic image and a 2-frame "video". `tools.perception_services.
-build_perception_tool_registry()` wraps the clients as a `ToolRegistry`;
-`ToolRegistry.merge()` combines it with a task's control-tool registry.
-On the (single, 24GB) dev GPU used here, only one service runs at a time --
-each was started, exercised, and stopped before starting the next; nothing
-about the client/server split requires that in general.
-
-**`tools.robosuite.camera`** adds the missing piece for using real
-perception *in* Robosuite: `capture_camera_image`/`capture_camera_depth`
-(needs `enable_render=True`), `get_camera_params`, and
-`pixel_to_world_point` -- a clean, JAX-free reimplementation of cap-x's
-SAM+depth+camera back-projection math using `robosuite.utils.camera_utils`
-directly, returning points in the same robot-base frame every other
-control tool uses (so the result is a valid `goto_pose` target with no
-further conversion). These are also wrapped as L1 client skills
-(`CaptureCameraImage`, `CaptureCameraDepth`, `GetCameraParams`,
-`PixelToWorldPoint`).
-
-**`benchmark.presets`** (`register_preset_skills`) installs, on top of
-these atomic tools, a genuine hierarchical composite covering **every**
-atomic tool a task's episode has available -- not just perception: the
-privileged control primitives (`get_object_pose`, `sample_grasp_pose`,
-`goto_pose`, `open_gripper`, `close_gripper`) get the identical thin L1
-"client skill" treatment as the perception/camera tools, so the Executor
-can call e.g. `goto_pose(...)` either as a raw tool *or* discover it as a
-documented skill in the library. Two levels of real composition sit on top:
+## The EvolveR-inspired experience lifecycle
 
 ```
-L1 (client skills, one per atomic tool): SegmentObject, EstimateDepth,
-    CaptionImage, CaptionVideo, CaptureCameraImage, CaptureCameraDepth,
-    GetCameraParams, PixelToWorldPoint, MaskToWorldPoints,
-    GetObjectPose, SampleGraspPose, GotoPose, OpenGripper, CloseGripper
-L2: SegmentPixelCenter(text_prompt)        -> pixel (x, y) | None
-        (composes SegmentObject + CaptureCameraImage)
-L2: LocalizeObjectPointCloud(text_prompt)  -> point cloud (N, 3), robot-base frame
-        (composes SegmentObject + CaptureCameraImage + CaptureCameraDepth
-         + MaskToWorldPoints)
-L3: LocalizeObject3D(text_prompt)          -> (x, y, z) robot-base-frame | None
-        (composes LocalizeObjectPointCloud, then statistical-outlier removal
-         + oriented-bounding-box center)
+   rollout -> store trajectory -> reflect (distill principle) -> local store
+      ^                                                              |
+      +---------- retrieve principles for next rollout <-------------+
 ```
 
-`LocalizeObject3D` reimplements the *idea* behind cap-x's own
-`get_object_pose`/`sample_grasp_pose` (mask -> per-pixel depth -> point
-cloud -> `open3d` statistical outlier removal -> oriented-bounding-box
-center), not its code/class hierarchy -- back-projecting the object's
-**entire mask**, not a single pixel, is what makes it robust
-to noisy mask edges and gives an unbiased *center* estimate rather than a
-biased near-surface point. All hand-authored (not LLM-distilled) and marked
-`predefined=True` (Evolver-protected, see below); every one carries a
-concrete doctest-style `examples` entry, not just prose.
+`selfcap/experience/manager.py` reproduces EvolveR's lifecycle
+(`Trajectory`/`Principle` records, Laplace-smoothed `(success+1)/(usage+2)`
+metric scores, retrieval-before-generation, distill-after-rollout,
+dedup-by-merging semantically-similar principles) against:
 
-Install into a task's skill library with `scripts/install_preset_skills.py`
-(idempotent; installs all 17 skills above). Verified end-to-end with
-`scripts/verify_localization_skill.py` against a real, rendering-enabled
-Robosuite env + the real SAM3 service: a constructed `LocalizeObject3D`
-instance called on `"red cube"`/`"green cube"` correctly distinguishes
-between two differently-colored objects and matches the simulator's
-ground-truth object position to
-**~0.9cm** mean error across repeated seeds (using privileged ground-truth
-depth for correct metric scale -- `estimate_depth` alone can't provide
-that, see the skill's own docstring). This is a direct, measured
-improvement over the original single-pixel-centroid approach (~2.1cm mean
-error): the mask+point-cloud+OBB pipeline removes the systematic bias
-toward the visible near-surface point that a single pixel's depth reading
-has.
+- a local **JSON file** instead of EvolveR's Milvus server, and
+- **TF-IDF + cosine similarity** (`experience/embeddings.py`, scikit-learn)
+  instead of a hosted embedding model, for retrieval and dedup.
 
-These atomic tools/skills are wired into every trial via the injected
-`tool_registry_factory` (`benchmark.build_robosuite_tool_registry`), called
-with `enable_perception=True` by default -- each episode's env is created
-with `enable_render=True` and its `ToolRegistry` is
-`build_privileged_tool_registry(env).merge(build_camera_tool_registry(env),
-build_perception_tool_registry())`, the same combination
-`verify_localization_skill.py` uses. This means every
-skill the Executor sees in `skill_docs` is genuinely callable (not just
-documented) as long as the SAM3 service is running; if it isn't, calling
-`segment_object`/`localize_object_3d` fails at the HTTP-client level (a
-normal sandbox exception the Executor's `debug_fix` gets a chance to react
-to) rather than failing to bind at all. Pass `enable_perception=False` to
-fall back to the cheaper privileged-control-only namespace (no forced
-render, no perception-tool dependency) for e.g. a pure-speed ablation that
-never needs perception.
+Both are drop-in-replaceable behind small interfaces
+(`ExperienceManager`/`TextIndex`) if you want to point this at a real vector
+DB and embedding model later.
 
-## The 4 validation tasks
+Differences from EvolveR, and why: EvolveR's agent is a text/search ReAct
+loop; SelfCAP generates and runs *code* against a robot-manipulation
+environment. Principles are still natural-language guidance (so they
+generalize across tasks/APIs), but trajectories additionally carry the
+generated code, reward, and stderr, which `SummarizerAgent.distill_experience`
+uses.
 
-| Task | Cubes | Sub-goals | Notes |
-|---|---|---|---|
-| `cube_lift` | 1 | 0 | Sanity check: grasp + lift. |
-| `cube_stack` | 2 | 1 | Pick a cube, place on another. |
-| `cube_restack` | 2 | 2 | Move one cube aside, then stack in swapped order. |
-| `cube_tower` | 3 | 2 (chained, ordered) | **New task** (`evocap/envs/simulators/robosuite_cubes_tower.py`): build a 3-cube tower in an exact bottom-to-top color order (blue, red, green). Requires composing a "stack A on B" routine twice, the second time reusing the (now-elevated) result of the first -- deliberately designed to reward an Executor that has abstracted a reusable, parameterized `stack_on(top, base)` skill rather than one that only ever hardcodes one pairing. |
+## Running the basic experiment
 
-`cube_lift`/`cube_stack`/`cube_restack` reuse `cap-x`/`selfcap`'s existing
-Robosuite envs unmodified (aside from the color->slot generalization in
-`FrankaControlPrivilegedApi`); `cube_tower` is a genuinely new environment
-(robosuite's built-in `Stack` env only supports exactly 2 objects) with an
-order-sensitive success check and accurate bounding-box extents (see that
-file's docstring for a documented, pre-existing extent-reporting limitation
-in the 2-cube tasks that this new task fixes).
-
-## Running it
+Run the commands from the root of the `selfcap` checkout. Use Python 3.10
+and a system with MuJoCo EGL support. Install Git and uv before creating a
+new environment. If you already have a dedicated `.venv`, skip `uv venv`.
 
 ```bash
-cd evocap
-# reuses selfcap's existing venv (robosuite/mujoco/torch already installed there)
-uv pip install -e . --python /path/to/selfcap/.venv/bin/python
-ln -s /path/to/selfcap/.venv .venv   # convenience symlink
-
-# offline smoke test (deterministic mock LLM, no network, seconds not minutes)
-EVOCAP_MODEL=mock .venv/bin/python scripts/run_training.py --run-name smoke --num-rounds 3 --fresh
-
-# real-LLM training run (defaults to ARK glm-5.2; set EVOCAP_API_KEY/EVOCAP_MODEL to override)
-# --val-seeds-per-task also runs a frozen held-out validation pass afterwards
-.venv/bin/python scripts/run_training.py --run-name real_run1 --num-rounds 4 --verify-every 2 --fresh --val-seeds-per-task 3
-.venv/bin/python scripts/plot_history.py --run-name real_run1
-
-# cold-vs-warm ablation on held-out seeds: "warm" copies each distinct
-# (platform, skill_group)'s current evocap/skills/<platform>/<skill_group>/
-# (code skills + distilled TEXT-kind principles together) into an isolated
-# dir first (never mutates the shared library; deduped, so the 4
-# cube-manipulation tasks sharing one skill_group only get copied once);
-# both conditions run frozen (freeze=True)
-.venv/bin/python scripts/run_ablation.py --ablation-name real_run1_ablation --num-seeds-per-task 3
-
-# unit tests (fast, no simulator required)
-.venv/bin/python -m pytest tests/ -q
-
-# install/refresh the preset skills (17: L1 client skills for every atomic
-# perception/camera/control tool + L2/L3 mask-based localization composites);
-# --skill-groups defaults to every distinct skill_group *of this platform*
-# across the registered tasks (just "cube_manipulation" for robosuite today),
-# so this needs no arguments normally
-.venv/bin/python scripts/install_preset_skills.py --platform robosuite
-
-# launch the real SAM3 service first (separate conda env with torch/sam3;
-# stays resident, Ctrl-C to stop)
-/home/ubuntu/anaconda3/envs/vllm/bin/python evocap/serving/launch_sam3_server.py --port 8114
-
-# verify it end-to-end against a real Robosuite env + the real SAM3 service
-.venv/bin/python scripts/verify_localization_skill.py --task cube_lift --text-prompt "red cube"
-
-# same as above, but also save an MP4 of every trial's episode
-# (runs/<name>/videos/<task>_<train|verify>_r<round>_seed<seed>_<success|fail>.mp4)
-# -- forces the env to stand up an offscreen renderer, so it's slower per
-# trial than the camera-less default; use --record-verification-video too
-# to also capture the periodic skill-verification trials.
-.venv/bin/python scripts/run_training.py --run-name real_run1 --num-rounds 4 --verify-every 2 --fresh --record-video
-.venv/bin/python scripts/run_ablation.py --ablation-name real_run1_ablation --record-video
+uv venv --python 3.10 .venv
+source .venv/bin/activate
+uv pip install -e . 'robosuite @ git+https://github.com/uynitsuj/robosuite.git@97292732ed909ac3ae116579fb768607034a4dbd'
 ```
 
-### A second platform: LIBERO-PRO
+The cube tasks use this Robosuite fork for their object dimensions and
+rewards. After installation the default mock runs offline, without API
+credentials. It uses [the local model router](selfcap/llm/router.py).
 
-`benchmark.tasks` also registers `libero_object_0`/`libero_object_1`/
-`libero_spatial_0` (`platform="libero"`, shared `skill_group=
-"tabletop_pick_place"`) on top of LIBERO-PRO, following the same task ->
-tool_registry -> preset-skill pattern as Robosuite -- see
-`tools.libero.privileged`/`benchmark.presets_libero`/
-`envs.simulators.libero.FrankaLiberoEnv`. Every `env_factory`/tool-registry
-closure that touches a specific platform's simulator does its import
-*inside* the function body (see `benchmark/tasks.py`'s and
-`benchmark/tool_registry.py`'s module docstrings) so this one repo/venv
-split still works even though Robosuite and LIBERO need incompatible
-robosuite forks.
-
-LIBERO needs its own venv (a different, older robosuite fork than the one
-Robosuite's own cube tasks use -- see `envs/simulators/__init__.py`'s "NOTE:
-Can only have one of Robosuite or LIBERO installed at a time!"). Rather than
-re-vendoring LIBERO-PRO (~650MB of assets) into `evocap`, this reuses
-`cap-x`'s existing `.venv-libero` + `capx/third_party/LIBERO-PRO` checkout
-directly (same reuse-not-duplicate convention as evocap's main venv pointing
-its Robosuite install at `cap-x/capx/third_party/robosuite`):
+The training and ablation scripts clear their output directories by
+default. To keep earlier results, pass a new `--output-dir` for each run.
+The ablation and plotting examples below assume the default directories.
 
 ```bash
-# one-time: install evocap into cap-x's already-provisioned LIBERO venv
-uv pip install -e . --python /path/to/cap-x/.venv-libero/bin/python --no-deps
+# Smoke test with a separate output directory
+python scripts/run_basic_experiment.py --model mock --tasks cube_lift --iterations 1 --output-dir "runs/smoke-$(date +%s)"
 
-# LIBERO_CONFIG_PATH points libero's own config.yaml lookup (default
-# ~/.libero/config.yaml) at cap-x's checked-out LIBERO-PRO assets/bddl/init
-# files -- without it, `import libero` hits an interactive first-run prompt
-# that hangs a non-interactive script. run_training.py sets this default
-# for you (os.environ.setdefault); export it yourself for one-off scripts.
-export LIBERO_CONFIG_PATH=/path/to/cap-x/.libero
-export MUJOCO_GL=egl
-
-/path/to/cap-x/.venv-libero/bin/python scripts/install_preset_skills.py --platform libero
-/path/to/cap-x/.venv-libero/bin/python scripts/run_training.py --run-name libero_val1 \
-    --tasks libero_object_0 libero_object_1 libero_spatial_0 \
-    --num-rounds 0 --val-seeds-per-task 1 --record-video --fresh
+# Full experiment with all three tasks and 20 iterations
+python scripts/run_basic_experiment.py
 ```
 
-See `REPORT.md` for results from an actual `glm-5.2` run.
+### Interpreting the output
 
-## Known limitations / future work
+A representative 20-iteration run (`runs/basic_experiment/report.json`, with
+reproducible `seed`s -- see "Known limitations" for two env-adapter bugs
+this project found and fixed that affect these numbers):
 
-- The sandbox is in-process (not a separate OS process/container) --
-  isolation is at the exception/timeout level, not memory/filesystem. See
-  `evocap/sandbox/sandbox.py` for the documented tradeoff.
-- Skill-governance dedup sometimes still creates near-duplicate skills
-  instead of merging (observed in `REPORT.md`'s run: `stack_object_on_top`
-  was independently proposed 3 times before `stack_on_top`/`build_tower`
-  existed to merge into) -- the TF-IDF similarity index is a simple,
-  inspectable baseline, but a real embedding-based retriever would likely
-  catch more near-duplicates.
-- `cube_restack` remains the hardest baseline task in practice and did not
-  show a clean monotonic improvement curve in the one real-LLM run performed
-  (see `REPORT.md`) -- likely needs either more rounds/seeds to accumulate
-  a targeted cautionary principle, or a dedicated skill (none was
-  successfully distilled for it in this run).
-- Privileged ground-truth control tools (`get_object_pose`, `goto_pose`,
-  ...) and real camera-based perception (SAM3 segmentation, Depth Anything
-  3, Qwen3.5-2B captioning) are both merged into the *same* default tool
-  registry every `run_trial` builds (`enable_perception=True`), via
-  `benchmark.build_robosuite_tool_registry` -- see "Perception services"
-  above. `SelfImprovementLoop(..., enable_perception=False)` remains
-  available to fall back to the cheaper control-only namespace (no forced
-  offscreen render, no dependency on the perception services actually
-  running) for ablations that don't need vision.
+```
+task          it00 it01 it02 it03 it04 it05 it06 it07 it08 it09 it10 it11 it12 it13 it14 it15 it16 it17 it18 it19
+cube_lift     1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st
+cube_restack  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  1st  dbg  1st  1st  1st  1st  1st  1st
+cube_stack    dbg  1st  1st  1st  1st  dbg  1st  1st  1st  1st  dbg  1st  1st  1st  1st  1st  1st  1st  1st  1st
+
+cube_lift:     20/20 succeeded overall; 20/20 on the first attempt
+               (first-half first-attempt rate=1.00, second-half=1.00)
+cube_stack:    20/20 succeeded overall; 17/20 on the first attempt
+               (first-half first-attempt rate=0.80, second-half=0.90)
+cube_restack:  20/20 succeeded overall; 19/20 on the first attempt
+               (first-half first-attempt rate=1.00, second-half=0.90)
+```
+
+`1st` = the `ExecutorAgent`'s first generation succeeded outright; `dbg` =
+it took >=1 `SummarizerAgent.debug_fix` round; `FAIL` = still failing after
+`max_debug_attempts` rounds. **Final success saturates near 100% quickly and
+is a poor measure of self-improvement by itself** -- `debug_fix` reliably
+corrects the mock's injected bugs. The **first-attempt success rate is the
+meaningful trend**: it's the one actually shaped by the accumulated
+`pick_and_lift`/`stack_on_top`/`restack` skills and the distilled experience
+principles retrieved before generation (`MockLLM._select_template` lowers
+its injected-bug probability as retrieved skill/experience text grows --
+see `llm/mock.py` for exactly how). All three tasks now reach 20/20 *final*
+success once the two env-adapter bugs below were fixed; the clearest
+first-attempt-rate ramp-up within a single run is `cube_stack`'s 0 -> 0.8 in
+its first 4 iterations -- see
+`runs/basic_experiment/self_improvement_curve.png`. `cube_lift`/
+`cube_restack` are already near-ceiling from iteration 0 in this run, which
+mostly says the mock's bug-injection rarely lands on them by chance here --
+see the [held-out comparison](#beforeafter-self-improvement-ablation) below.
+
+`scripts/run_basic_experiment.py` also prints the final `SkillLibrary`
+summary (`pick_and_lift`, `stack_on_top`, and `restack` all get promoted
+after recurring across iterations) and `ExperienceManager` summary.
+
+### Before/after self-improvement ablation
+
+```bash
+python scripts/run_basic_experiment.py              # produces the trained skills.json/experience.json first
+python scripts/run_self_improvement_ablation.py      # then compares cold vs. warm start on held-out seeds
+python scripts/plot_results.py                       # (re)generates both PNGs below from the two reports
+```
+
+This is a cleaner "before vs. after self-improvement" comparison than the
+single-run curve above: it runs two orchestrators over the *same* held-out,
+never-trained-on seeds (`seed_offset=100`, disjoint from training's `0..19`)
+-- one cold-started with an empty `SkillLibrary`/`ExperienceManager`
+("before"), one warm-started from a *copy* of the artifacts the training
+run already produced ("after") -- and compares first-attempt success rates.
+This isolates whether accumulated skills/experience actually *transfer* to
+new episodes, as opposed to within-run learning. Results land in
+`runs/ablation/comparison.json` and `runs/ablation/ablation_comparison.png`.
+In one historical mock run, both starts reached the ceiling on `cube_lift`
+and `cube_stack`. On `cube_restack` the cold start improved over several
+held-out iterations, while the warm start succeeded from the first one.
+These numbers describe the mock and its injected errors.
+
+### Recording demo videos
+
+```bash
+python scripts/record_demo_video.py    # writes mp4s to runs/basic_experiment/videos/
+```
+
+Rebuilds a render-enabled env (offscreen MuJoCo `agentview` camera) and
+re-executes: (1) a deterministic before/after pair illustrating
+`SummarizerAgent.debug_fix` on a fixed cube placement (an injected typo bug
+that crashes right after grasping, then the corrected code), and (2) an
+actual generated-code success pulled from `report.json` for each of
+`cube_lift`/`cube_stack`/`cube_restack`. See the script's docstring for why
+these are *re-executed* rather than recorded inline during the main run
+(video capture needs a camera the privileged-API loop otherwise doesn't pay
+for). Thanks to the determinism fix below, replaying `report.json`'s
+`(task_name, iteration)` trials reproduces the same cube placement the
+original run saw, so the recorded clips correspond exactly to their
+filename's seed/iteration -- no seed-searching needed.
+
+### Running with a real LLM
+
+```bash
+export SELFCAP_MODEL=gpt-4o                      # or any OpenAI-compatible model name
+# Set SELFCAP_API_KEY through your environment or secret manager.
+export SELFCAP_SERVER_URL=https://api.openai.com/v1/chat/completions   # default; override for other providers
+python scripts/run_basic_experiment.py --model "$SELFCAP_MODEL"
+```
+
+`AgentModelConfig` (`agents/base.py`) reads these same env vars, or pass
+`model=` directly when constructing `SelfCapOrchestrator`/`ExecutorAgent`/
+`SummarizerAgent` yourself. With a real model, `llm/mock.py` is never
+invoked -- `llm/router.py` forwards straight to the copied
+`llm/client.query_model`.
+
+For the Volcengine Ark launcher, set `ARK_API_KEY` in the environment and
+run `bash run-llm-server.sh`. The launcher uses the Ark endpoint and
+accepts the model name and iteration count as optional arguments.
+
+## Known limitations
+
+- **(Fixed)** `robosuite`'s `ObjectPositionSampler` (`placement_initializer`)
+  owns its own `np.random.default_rng()` instance, created once at task
+  construction time from OS entropy -- it does **not** respond to
+  `np.random.seed()`, and just keeps advancing across repeated `reset()`
+  calls on the same env instance. This meant `env.reset(seed=X)` had *no*
+  real effect on initial object placement: the same nominal `seed` could
+  land on a different placement depending on how many prior resets had
+  happened in the process (this is how the original video-replay pass
+  surfaced it -- replaying a historically-failing seed sometimes succeeded).
+  `envs/simulators/robosuite_cube_lift.py`, `robosuite_cubes.py`, and
+  `robosuite_cubes_restack.py` now explicitly reseed
+  `robosuite_env.placement_initializer.rng` inside `reset()`, so `seed` is
+  genuinely reproducible across fresh env instances and repeated resets.
+- **(Fixed)** `get_object_pose`/`sample_grasp_pose` (in
+  `FrankaControlPrivilegedApi`) were reading stale cube coordinates.
+  `robosuite_obs["cubeA_pos"/"cubeB_pos"]` are robosuite `Observable`
+  values, cached and only refreshed on `robosuite_env.step()` calls -- but
+  each of these envs' `reset()` settles the just-spawned cubes onto the
+  table/onto each other via 50 direct `sim.step()` calls, which never
+  triggers that cache to refresh. So the grasp/placement APIs kept reading
+  each cube's *as-sampled, pre-settle* position. For cubes placed alone on
+  the table (`cube_stack`) the sampled-vs-settled gap is only a few
+  millimeters -- within most grasps' tolerance, so it silently caused only
+  occasional failures and was mistaken for a physical-fidelity limit of the
+  simplified local-IK control. For `cube_restack`'s *pre-stacked* initial
+  placement, the gap is 2-4cm -- enough that virtually every grasp of the
+  top cube closed on thin air. Fixed by having `_cube_pose_dict` in both
+  `robosuite_cubes.py` and `robosuite_cubes_restack.py` read
+  `sim.data.xpos`/`xquat` for the cube bodies directly, bypassing the
+  observable cache entirely. After this fix, `cube_stack`'s reliability
+  across a 20-iteration run went from 6/20 final successes to 20/20, and
+  `cube_restack`'s oracle-code success rate across 10 seeds went from
+  0/10 to 10/10.
+- The optional CaP-X launchers and batch scripts need user-supplied YAML
+  configurations. Set `CONFIG_PATH` to a compatible YAML file for the launcher
+  examples. The basic experiment uses the Python task registry directly.
+- Only `cube_lift`, `cube_stack`, and `cube_restack` (all via
+  `FrankaControlPrivilegedApi`) are wired up to run end-to-end in this lean
+  setup. `benchmark/tasks.py` lists cap-x's full task suite with
+  `runnable=False` + a `notes` field explaining what's missing for each
+  (mostly: `jax`/PyRoKi for other privileged APIs, LIBERO-PRO assets,
+  BEHAVIOR-1K/OmniGibson assets, or physical hardware).
+- The local IK solver has no joint-limit projection or multi-start restart,
+  and (as noted above) the TCP offset recalibration was only done for
+  `FrankaControlPrivilegedApi`. Extending local IK to the other task
+  families needs the same per-API recalibration + validation against that
+  API's own `oracle_code` first.
+- `SummarizerAgent.abstract_skill`'s non-mock (real-LLM) path is exercised
+  far less than the mock path in this basic experiment; it's implemented
+  and reads sanely on inspection but hasn't been run against a real model
+  end-to-end.
+
+## Project layout
+
+```
+selfcap/
+  pyproject.toml
+  README.md
+  scripts/run_basic_experiment.py     # basic-experiment entry point
+  runs/                                # experiment output (report.json, skills.json, experience.json)
+  data/, logs/, checkpoints/           # local resources, see THIRD_PARTY.md
+  selfcap/
+    agents/          # ExecutorAgent, SummarizerAgent, SelfCapOrchestrator (new)
+    experience/       # EvolveR-inspired ExperienceManager, TextIndex, prompts (new)
+    llm/
+      client.py        # copied from cap-x
+      mock.py, router.py  # new
+    benchmark/
+      tasks.py, env_factory.py   # new (task-goal registry + env wiring)
+    envs/             # copied from cap-x (gym)
+    integrations/     # copied from cap-x (perception/control APIs)
+      motion/local_ik.py           # new (replaces remote PyRoKi)
+    skills/           # copied from cap-x (skill library)
+    utils/            # copied from cap-x
+```

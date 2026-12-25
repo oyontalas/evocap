@@ -1,37 +1,28 @@
-# Byte-compiled / cache
 __pycache__/
-*.py[cod]
-*$py.class
-
-# Virtual environments (.venv is a symlink)
-.venv
-.venv/
-venv/
-env/
-
-# Packaging / build
+*.pyc
 *.egg-info/
-build/
-dist/
-*.egg
+.selfcap_skills.json
+.selfcap_experience.json
 
-# Test / tooling caches
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-htmlcov/
-
-# Experiment outputs
-runs/
-
-# Environments / secrets
+# Local resources, including symlinks in a worktree
+/.venv
+/.venv-*
+/data
+/logs
+/checkpoints
+/runs
+/outputs
+/selfcap/envs/assets
+*.mp4
 .env
 .env.*
 !.env.example
-
-# Editors / OS
-.idea/
-.vscode/
-*.swp
+/provider.yaml
+.openrouterkey
+.nvinferencekeys
+.webui_secret_key
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
 .DS_Store

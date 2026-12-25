@@ -1,7 +1,7 @@
 [project]
-name = "evocap"
+name = "selfcap"
 version = "0.1.0"
-description = "EvoCAP: a self-evolving Code-as-Policy system. High-level plans are generated on the fly by an LLM; low-level atomic tools and reusable skills are distilled by a self-evolving Evolver and fed back into future planning."
+description = "SelfCAP: a self-improving Code-as-Policy system, built on cap-x's gym/agent substrate, with an EvolveR-style experience/skill self-improvement loop."
 readme = "README.md"
 requires-python = ">=3.10, <3.13"
 license = { text = "MIT" }
@@ -13,7 +13,7 @@ dependencies = [
   "pyyaml",
   "omegaconf",
   "cloudpickle",
-  "mujoco==3.5.0",
+  "mujoco==3.5.0", # pinned to match cap-x's tested version; robosuite's mj_fullM call is incompatible with newer mujoco APIs
   "viser>=0.2.0",
   "trimesh>=4.4.0",
   "open3d",
@@ -38,6 +38,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Original cap-x remote-PyRoKi IK path (SELFCAP_USE_REMOTE_PYROKI=1). Not
+# required for the default local-IK path used by this project's experiments.
 remote-ik = [
   "pyroki @ git+https://github.com/chungmin99/pyroki.git",
 ]
@@ -46,14 +48,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-# ``evocap`` (the task/platform-agnostic core) is the only package that
-# actually needs the "evocap" prefix; the rest are separate top-level
-# packages precisely so the core never accidentally imports them back --
-# ``tools`` (atomic tool registries), ``envs`` (simulator environments),
-# ``integrations`` (privileged/perception control APIs), ``utils`` (misc
-# helpers reused by ``envs``/``integrations``), ``benchmark`` (task registry
-# + hand-authored presets for the Robosuite validation benchmark).
-include = ["evocap*", "tools*", "envs*", "integrations*", "utils*", "benchmark*"]
+include = ["selfcap*"]
 
 [build-system]
 requires = ["setuptools>=68"]
