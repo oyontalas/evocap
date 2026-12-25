@@ -1,0 +1,26 @@
+[submodule "secap/third_party/LIBERO-PRO"]
+	path = secap/third_party/LIBERO-PRO
+	url = https://github.com/uynitsuj/LIBERO-PRO.git
+[submodule "secap/third_party/verl"]
+	path = secap/third_party/verl
+	url = https://github.com/Max-Fu/verl.git
+[submodule "secap/third_party/robosuite"]
+	path = secap/third_party/robosuite
+	url = https://github.com/uynitsuj/robosuite
+[submodule "secap/third_party/contact_graspnet_pytorch"]
+	path = secap/third_party/contact_graspnet_pytorch
+	url = https://github.com/uynitsuj/contact_graspnet_pytorch
+[submodule "secap/third_party/libero_dependencies/robosuite"]
+	path = secap/third_party/libero_dependencies/robosuite
+	url = https://github.com/Max-Fu/robosuite
+	branch = maxf/egl_context
+[submodule "secap/third_party/sam3"]
+	path = secap/third_party/sam3
+	url = https://github.com/Max-Fu/sam3.git
+	branch = main
+[submodule "secap/third_party/curobo"]
+	path = secap/third_party/curobo
+	url = https://github.com/NVlabs/curobo.git
+[submodule "secap/third_party/b1k"]
+	path = secap/third_party/b1k
+	url = https://github.com/qingh097/b1k.git
