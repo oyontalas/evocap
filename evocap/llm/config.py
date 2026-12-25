@@ -1,43 +1,17 @@
-"""LLM configuration shared by every agent (Executor, Evolver, analysis).
+"""LLM configuration for the Executor, Evolver and offline analysis.
 
-Defaults to the real ARK (Volcengine) ``glm-5.2`` endpoint already used
-elsewhere in this workspace (see ``cap-x/run-llm-server.sh``), since the
-whole point of this project's validation run is to demonstrate self-
-improvement with a *real* model rather than a scripted mock (see
-``selfcap/REPORT.md`` section 7 for why the prior project flagged this as
-important future work). Set ``EVOCAP_MODEL=mock`` to force the deterministic
-offline mock instead (fast, no network, used for pipeline smoke tests).
+Set EVOCAP_MODEL=mock for deterministic offline pipeline tests.
 """
 
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
+from evocap.paths import load_env_file
 
-def _load_env_file() -> None:
-    """Load KEY=VALUE pairs from the nearest ``.env`` file (searched upward
-    from this module) into ``os.environ``. Real environment variables always
-    take precedence over values defined in the file."""
-    d = os.path.dirname(os.path.abspath(__file__))
-    while True:
-        path = os.path.join(d, ".env")
-        if os.path.exists(path):
-            with open(path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    key, _, value = line.partition("=")
-                    os.environ.setdefault(key.strip(), value.strip().strip("'\""))
-            return
-        parent = os.path.dirname(d)
-        if parent == d:
-            return
-        d = parent
-
-
-_load_env_file()
+load_env_file()
 
 
 @dataclass
@@ -46,7 +20,7 @@ class LLMConfig:
     server_url: str = os.environ.get(
         "EVOCAP_SERVER_URL", "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions"
     )
-    api_key: str | None = os.environ.get("EVOCAP_API_KEY")
+    api_key: str | None = field(default=os.environ.get("EVOCAP_API_KEY"), repr=False)
     temperature: float = 0.3
     # 128,000 is this Volcengine ARK endpoint's actual hard ceiling for
     # ``max_tokens`` -- confirmed empirically: requesting 131,072 (GLM-5.2's
@@ -66,6 +40,8 @@ class LLMConfig:
     max_tokens: int = 128_000
     reasoning_effort: str = "medium"
     debug: bool = False
+    service_tier: str | None = None
+    usage_log: Path | None = None
 
     @property
     def is_mock(self) -> bool:

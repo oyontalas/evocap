@@ -1,0 +1,2 @@
+# PyRoKi declares the tip of JAXLS. Use the revision compatible with its IK examples.
+jaxls @ git+https://github.com/brentyi/jaxls.git@6fe7cf9d56223736b2c0272d080ec7346203c648

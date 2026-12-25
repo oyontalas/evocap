@@ -24,6 +24,7 @@ applies until :meth:`Evolver.verify_skill` re-establishes it.
 from __future__ import annotations
 
 import time
+import traceback
 from dataclasses import dataclass, field
 
 from evocap.core.interfaces import EvolverInterface, LLMClient, SkillLibraryInterface
@@ -69,9 +70,13 @@ class Evolver(EvolverInterface):
         if not trajectory.success:
             return EvolverDecision("skip", reason="trajectory did not succeed")
 
+        graph = getattr(library, "graph", None)
+        known_names = set(graph.atomic_names if graph else ())
+        known_names.update(r.name for r in library.usable_skills())
         propose_resp = self.llm.complete(
             build_propose_skill_messages(
-                task_name=trajectory.task_name, task_prompt=task_prompt or trajectory.task_name, code=trajectory.code
+                task_name=trajectory.task_name, task_prompt=task_prompt or trajectory.task_name, code=trajectory.code,
+                dependency_names=tuple(sorted(known_names)),
             ),
             temperature=0.2,
             max_tokens=1500,
@@ -89,9 +94,6 @@ class Evolver(EvolverInterface):
             return EvolverDecision("skip", reason="proposal was not a single valid class definition")
         skill_name = camel_to_snake(fn.class_name)
 
-        atomic_names = getattr(library, "graph", None)
-        atomic_names = atomic_names.atomic_names if atomic_names is not None else set()
-        known_names = set(atomic_names) | set(getattr(library, "records", {}).keys())
         unresolved = sorted(d for d in fn.dependencies if d not in known_names)
         if unresolved:
             return EvolverDecision(
@@ -195,14 +197,21 @@ class Evolver(EvolverInterface):
 
     # ------------------------------------------------------------------
     def verify_skill(self, record: SkillRecord, *, num_trials: int, run_trial_fn) -> SkillRecord:
-        successes = 0
+        """Count only trials where the candidate was invoked. None means no evidence."""
+        attempts = successes = 0
         for i in range(num_trials):
             try:
-                ok = bool(run_trial_fn(i))
-            except Exception:  # noqa: BLE001
-                ok = False
-            successes += int(ok)
-        record.trial_attempts += num_trials
+                ok = run_trial_fn(i)
+            except Exception:  # A broken environment provides no evidence either.
+                traceback.print_exc()
+                continue
+            if ok is None:
+                continue
+            attempts += 1
+            successes += int(bool(ok))
+        if not attempts:
+            return record
+        record.trial_attempts += attempts
         record.trial_successes += successes
         record.updated_at = time.time()
 

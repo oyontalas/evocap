@@ -1,17 +1,12 @@
 """Depth Anything 3 (monocular) FastAPI service.
 
-Standalone script -- run with a Python environment that has ``torch`` +
-``depth_anything_3`` installed (this machine's local ``vllm`` conda env
-already does; see ``evocap/README.md``'s "Perception services" section),
-*not* necessarily evocap's own venv. Lives in ``evocap/serving/`` (outside
-the ``evocap.evocap`` core package) since it references an absolute,
-machine-specific weights path.
+Run from the repository root with PyTorch and ``depth_anything_3`` installed.
 
-    /home/ubuntu/anaconda3/envs/vllm/bin/python evocap/serving/launch_da3_server.py
+    python serving/launch_da3_server.py
 
-The model loads once at startup and stays resident; each ``/depth`` request
-just runs inference on the given image and returns a base64-encoded float32
-depth map. Client-side: ``integrations.vision.depth_anything3``.
+The model loads once at startup. Each ``/depth`` request returns a
+base64-encoded float32 depth map. See ``integrations.vision.depth_anything3``
+for the client.
 """
 
 from __future__ import annotations
@@ -41,12 +36,8 @@ _MODEL: Any | None = None
 _DEVICE: str = "cuda"
 _GPU_SEMAPHORE = asyncio.Semaphore(1)  # serialize GPU access, avoid concurrent-inference OOM
 
-# This machine's convention: weights pre-downloaded to a shared ``dl/`` cache
-# at the workspace root, sibling of this repo (see README) -- avoids a
-# network fetch every time the service restarts. Falls back to the
-# Hugging Face repo id (which ``from_pretrained`` will download) if absent.
-_DEFAULT_LOCAL_WEIGHTS = Path(__file__).resolve().parents[2] / "dl" / "depth-anything" / "DA3MONO-LARGE"
 _DEFAULT_HF_REPO = "depth-anything/DA3MONO-LARGE"
+_DEFAULT_LOCAL_WEIGHTS = Path(__file__).resolve().parents[1] / "checkpoints" / _DEFAULT_HF_REPO
 
 
 async def _run_on_gpu(fn, *args, **kwargs):
@@ -109,7 +100,7 @@ def main(
         host: Bind host.
         model_dir: Local directory or HF repo id to load
             (``DepthAnything3.from_pretrained``). If None, uses the local
-            ``dl/depth-anything/DA3MONO-LARGE`` cache if present, else falls
+            ``checkpoints/depth-anything/DA3MONO-LARGE`` cache if present, else falls
             back to downloading ``depth-anything/DA3MONO-LARGE`` from HF.
     """
     global _MODEL, _DEVICE

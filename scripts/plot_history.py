@@ -23,6 +23,7 @@ import matplotlib.pyplot as plt
 import tyro
 
 from benchmark.tasks import get_task
+from evocap.paths import run_directory
 
 
 @dataclass
@@ -32,8 +33,8 @@ class Args:
 
 
 def main(args: Args) -> None:
-    runs_root = Path(__file__).resolve().parent.parent / "runs"
-    history_path = runs_root / args.run_name / "history.json"
+    run_dir = run_directory(args.run_name)
+    history_path = run_dir / "history.json"
     data = json.loads(history_path.read_text())
     # Verification trials (skill-promotion re-runs) and validation trials
     # (frozen held-out eval, round_idx=-1) aren't part of the training curve.
@@ -85,7 +86,7 @@ def main(args: Args) -> None:
     ax2.grid(alpha=0.3)
 
     fig.tight_layout()
-    out_path = Path(args.out) if args.out else runs_root / args.run_name / "self_improvement.png"
+    out_path = Path(args.out) if args.out else run_dir / "self_improvement.png"
     fig.savefig(out_path, dpi=150)
     print(f"wrote {out_path}")
 

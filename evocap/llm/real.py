@@ -42,6 +42,10 @@ class RealLLMClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> str:
+        if self.config.service_tier is not None:
+            from evocap.llm.openrouter import complete
+
+            return complete(self.config, messages, max_tokens)
         args = ModelQueryArgs(
             model=self.config.model,
             server_url=self.config.server_url,

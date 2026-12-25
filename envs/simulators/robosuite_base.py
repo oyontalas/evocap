@@ -16,6 +16,7 @@ import viser.transforms as vtf
 from robosuite.utils.camera_utils import get_real_depth_map
 
 from envs.base import BaseEnv
+from evocap.paths import ROOT
 from utils.camera_utils import obs_get_rgb
 from utils.depth_utils import depth_color_to_pointcloud
 
@@ -48,6 +49,9 @@ class RobosuiteBaseEnv(BaseEnv):
         enable_render: bool = False,
     ) -> None:
         super().__init__()
+        # Resolve the bundled controller even when the CLI runs from another directory.
+        if controller_cfg == "integrations/robosuite/controllers/config/robots/panda_joint_ctrl.json":
+            controller_cfg = str(ROOT / controller_cfg)
         self.controller_cfg = controller_cfg
         self.max_steps = max_steps
         self.save_camera_name = "robot0_robotview"
@@ -73,6 +77,10 @@ class RobosuiteBaseEnv(BaseEnv):
         # Control state
         self._current_joints = np.zeros(7, dtype=np.float64)
         self._gripper_fraction = 1.0  # 1.0 = open, 0.0 = closed
+
+    def close(self) -> None:
+        """Release the MuJoCo instance when a trial finishes."""
+        self.robosuite_env.close()
 
     def _init_robot_links(self) -> None:
         """Initialize robot link indices and base transforms. Call after robosuite_env is created."""

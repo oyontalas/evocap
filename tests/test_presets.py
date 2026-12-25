@@ -26,6 +26,18 @@ _L2_NAMES = {"segment_pixel_center", "localize_object_point_cloud"}
 _L3_NAMES = {"localize_object_3d"}
 
 
+def test_disabled_tools_hide_their_dependents_without_deleting_skills(tmp_path):
+    library = SkillLibrary(tmp_path / "skills")
+    register_preset_skills(library)
+    tools = {"goto_pose": lambda: None}
+    library.set_atomic_tool_names(set(tools))
+    assert {record.name for record in library.usable_skills()} == {"goto_pose"}
+    assert library.inject_into_namespace({}, atomic_tools=tools) == ["goto_pose"]
+    assert "LocalizeObject3D" not in library.get_skill_docs()
+    library.set_atomic_tool_names(_L1_CLIENT_SKILL_NAMES)
+    assert "LocalizeObject3D" in library.get_skill_docs()
+
+
 def test_register_preset_skills_hierarchy(tmp_path):
     library = SkillLibrary(tmp_path / "skills")
     register_preset_skills(library, platform="robosuite")

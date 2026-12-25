@@ -15,6 +15,14 @@ _SKILL_INSTANTIATION_REMINDER = (
     "SomeSkillClass(dependency_name=dep)`."
 )
 
+MOTION_GUIDANCE = (
+    "For manipulation, open before grasping and keep the sampled gripper orientation. "
+    "Lift vertically before moving sideways. When setting an object down, compute "
+    "the release height from its new support surface and its size. After releasing, "
+    "retreat vertically before the next move. Re-observe moved objects before using "
+    "them as targets, since they may shift during release."
+)
+
 CODEGEN_SYSTEM_PROMPT = (
     "You are a helpful assistant that generates Python code to directly "
     "solve a robot manipulation task. Only write executable Python code; "

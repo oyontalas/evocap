@@ -121,8 +121,12 @@ Skill code:
 """
 
 
-def build_propose_skill_messages(*, task_name: str, task_prompt: str, code: str) -> list[dict]:
+def build_propose_skill_messages(
+    *, task_name: str, task_prompt: str, code: str, dependency_names: tuple[str, ...] = ()
+) -> list[dict]:
     text = _PROPOSE_SKILL_TEMPLATE.format(task_name=task_name, task_prompt=task_prompt.strip(), code=code.strip())
+    if dependency_names:
+        text += "\nUse these exact constructor parameter names for dependencies as needed: " + ", ".join(dependency_names)
     return [
         {"role": "system", "content": "You identify reusable robot-manipulation code patterns worth turning into named skills."},
         {"role": "user", "content": [{"type": "text", "text": text}]},

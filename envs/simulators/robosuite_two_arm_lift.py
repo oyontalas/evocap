@@ -22,6 +22,7 @@ from robosuite.controllers.composite.composite_controller_factory import (
 from robosuite.utils.camera_utils import get_real_depth_map
 
 from envs.base import BaseEnv
+from evocap.paths import ROOT
 from utils.camera_utils import obs_get_rgb
 from utils.depth_utils import depth_color_to_pointcloud
 
@@ -31,7 +32,7 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 class RobosuiteTwoArmLiftEnv(BaseEnv):
     def __init__(
         self,
-        controller_cfg: str = "integrations/robosuite/controllers/config/robots/panda_joint_ctrl2.json",
+        controller_cfg: str = str(ROOT / "integrations/robosuite/controllers/config/robots/panda_joint_ctrl2.json"),
         max_steps: int = 5000,
         seed: int | None = None,
         viser_debug: bool = False,  # TODO: move the viser visualization manager into a separate class, low level env agnostic

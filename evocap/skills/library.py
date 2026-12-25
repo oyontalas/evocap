@@ -253,6 +253,7 @@ class SkillLibrary(SkillLibraryInterface):
         self.records: dict[str, SkillRecord] = {}
         self.graph = SkillGraph()
         self.graph.set_atomic_names(set(atomic_tool_names or ()))
+        self._tools_known = atomic_tool_names is not None
         # Kept apart (rather than one shared index) so a CODE-skill
         # similarity query (Evolver governance) never surfaces a TEXT
         # principle as a "similar skill", and vice versa.
@@ -263,6 +264,7 @@ class SkillLibrary(SkillLibraryInterface):
     # ------------------------------------------------------------------
     def set_atomic_tool_names(self, names: set[str]) -> None:
         self.graph.set_atomic_names(set(names))
+        self._tools_known = True
 
     def _skill_dir(self, name: str) -> Path:
         return self.root / name
@@ -383,10 +385,19 @@ class SkillLibrary(SkillLibraryInterface):
         return [(self.records[name], score) for name, score in hits if name in self.records]
 
     def usable_skills(self, min_status: Any = None) -> list[SkillRecord]:
-        return sorted(
-            (r for r in self.records.values() if r.kind == SkillKind.CODE and r.status != SkillStatus.DEPRECATED),
-            key=lambda r: (r.level, -_STATUS_RANK[r.status], r.name),
-        )
+        # A disabled tool also makes wrappers and their composite dependents
+        # unavailable. Recompute per episode so the stored library stays intact.
+        available = set(self.graph.atomic_names)
+        records = []
+        for name in self.graph.topo_sorted():
+            r = self.records[name]
+            if r.status == SkillStatus.DEPRECATED:
+                continue
+            if self._tools_known and not available.issuperset(r.dependencies):
+                continue
+            records.append(r)
+            available.add(name)
+        return sorted(records, key=lambda r: (r.level, -_STATUS_RANK[r.status], r.name))
 
     def get_skill_docs(self) -> str:
         """Every usable CODE-kind skill's doc text, unfiltered and
@@ -511,10 +522,8 @@ class SkillLibrary(SkillLibraryInterface):
         """
         bound: list[str] = []
         seen_class_names: dict[str, str] = {}
-        for name in self.graph.topo_sorted():
-            record = self.records.get(name)
-            if record is None or record.status == SkillStatus.DEPRECATED:
-                continue
+        for record in self.usable_skills():
+            name = record.name
             try:
                 cls = self._load_skill_class(record, atomic_tools or {})
                 if record.class_name in seen_class_names:

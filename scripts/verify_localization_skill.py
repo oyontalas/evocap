@@ -1,16 +1,12 @@
 """Standalone, real-services end-to-end verification of the preset
 ``localize_object_3d`` / ``segment_pixel_center`` skills.
 
-Not part of ``pytest tests/`` (those stay fast/offline/mock-only) -- this
-spins up a real, rendering-enabled Robosuite env and calls the real SAM3
-segmentation service, so it needs:
+Run these commands from the repository root in separate terminals. Start
+the SAM3 service in an environment with PyTorch and SAM3 installed, then
+run the verification in an EvoCAP environment with Robosuite and rendering
+support.
 
-    1. SAM3 running:   /home/ubuntu/anaconda3/envs/vllm/bin/python evocap/serving/launch_sam3_server.py
-    2. This env's own venv (has robosuite but not torch/SAM3 -- it only
-       talks to the SAM3 service over HTTP): run this script with it.
-
-Usage::
-
+    python serving/launch_sam3_server.py
     .venv/bin/python scripts/verify_localization_skill.py --task cube_lift --text-prompt "red cube" --num-trials 5
 """
 

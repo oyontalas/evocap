@@ -9,36 +9,22 @@ Usage::
 Set ``EVOCAP_MODEL=mock`` in the environment to use the offline mock LLM
 instead of the real ARK ``glm-5.2`` endpoint.
 
-Note: skills persist at the repo-level ``evocap/skills/<platform>/<task>/``
-(see ``evocap.skills.library.default_skill_root``), *not* under
-``runs/<run-name>/``, so they accumulate across training runs by default --
-only ``trajectories.json``/``history.json``/``videos/`` are run-scoped.
+By default skills accumulate under ``skills/<platform>/<skill_group>/``.
+Use ``--skill-source presets`` for a fresh library under the run directory.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Literal
 
 os.environ.setdefault("MUJOCO_GL", "egl")
-# Only takes effect for LIBERO-PRO tasks/venv (harmless otherwise: nothing
-# in the Robosuite path reads this var) -- without it, ``import libero``
-# hits an interactive "Do you want to specify a custom path...?" prompt the
-# first time ``~/.libero/config.yaml`` doesn't exist, which hangs/EOFErrors
-# in a non-interactive run. Reuses cap-x's own checked-out LIBERO-PRO
-# config/assets directly (absolute path, no evocap-local copy -- same
-# reuse-not-duplicate convention as evocap's main venv pointing its
-# Robosuite install at cap-x's ``capx/third_party/robosuite``) rather than
-# writing to the shared ``~/.libero`` default.
-os.environ.setdefault(
-    "LIBERO_CONFIG_PATH",
-    str(Path(__file__).resolve().parent.parent.parent / "cap-x" / ".libero"),
-)
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import tyro  # noqa: E402
@@ -47,16 +33,33 @@ from benchmark.mock_fixtures import build_mock_llm_client  # noqa: E402
 from benchmark.tasks import get_task  # noqa: E402
 from benchmark.tool_registry import build_tool_registry  # noqa: E402
 from evocap.agents.orchestrator import SelfImprovementLoop  # noqa: E402
+from evocap.executor.codeutils import extract_code  # noqa: E402
 from evocap.llm.config import LLMConfig  # noqa: E402
 from evocap.llm.router import LLMRouter  # noqa: E402
+from evocap.paths import run_directory  # noqa: E402
+from evocap.prompts.executor import MOTION_GUIDANCE  # noqa: E402
 
 
 @dataclass
 class Args:
     run_name: str = "run1"
-    """Subdirectory of runs/ to write skills/experience/history to."""
+    """Subdirectory of logs/runs/ to write trajectories and history to."""
 
     tasks: tuple[str, ...] = ("cube_lift", "cube_stack", "cube_restack", "cube_tower")
+
+    openrouter_model: str | None = None
+    """Use an explicit OpenRouter model and the private provider.yaml in the checkout."""
+    service_tier: str | None = None
+    """Require this tier in both the provider configuration and the API response."""
+    openrouter_reasoning: Literal["low", "medium", "high"] = "low"
+    """Reasoning effort for direct OpenRouter requests."""
+    skill_source: Literal["shared", "presets"] = "shared"
+    """Use the shared skill library or start a run-local library from hand-authored presets."""
+    enable_perception: bool = True
+    motion_guidance: bool = False
+    """Include explicit vertical lift, retreat and pose refresh instructions in the prompt."""
+    replay_program: Path | None = None
+    """Replay a trusted Python policy on one task with no LLM calls or retries."""
 
     num_rounds: int = 5
     trials_per_task_per_round: int = 1
@@ -70,7 +73,7 @@ class Args:
     """If True, wipe any existing run directory with this name before starting."""
 
     record_video: bool = False
-    """If True, also render + save an MP4 of each trial's episode under runs/<name>/videos/."""
+    """If True, also render + save an MP4 of each trial's episode under logs/runs/<name>/videos/."""
 
     record_verification_video: bool = False
     """If True (and --record-video), also save video for the periodic skill-verification trials."""
@@ -84,17 +87,47 @@ class Args:
     """Seed range for the validation pass; kept far from any training seed range."""
 
 
+class FixedProgram:
+    """Supply a constant Executor response for frozen-policy evaluation."""
+
+    def __init__(self, path: Path):
+        self.code = path.read_text(encoding="utf-8").strip()
+        if not self.code or extract_code(self.code) != self.code:
+            raise ValueError("Replay requires a non-empty, unfenced Python program")
+        compile(self.code, str(path), "exec")
+        self.digest = hashlib.sha256(self.code.encode()).hexdigest()
+
+    def complete(self, messages, **kwargs) -> str:
+        return self.code
+
+
 def main(args: Args) -> None:
-    runs_root = Path(__file__).resolve().parent.parent / "runs"
-    run_dir = runs_root / args.run_name
+    run_dir = run_directory(args.run_name)
+    if (args.openrouter_model is None) != (args.service_tier is None):
+        raise ValueError("Specify --openrouter-model and --service-tier together")
+    if args.replay_program is not None:
+        if len(args.tasks) != 1 or args.num_rounds or args.val_seeds_per_task < 1 or args.openrouter_model:
+            raise ValueError("Replay needs one task, zero training rounds, validation seeds and no model")
+        if args.fresh or run_dir.exists():
+            raise ValueError("Use a new run name for replay")
+        args.max_debug_attempts = 0
+        llm = FixedProgram(args.replay_program)
+        config = LLMConfig(model="replay", api_key=None)
+    elif args.openrouter_model is not None:
+        from evocap.llm.openrouter import openrouter_config
+
+        config = openrouter_config(args.openrouter_model, args.service_tier, run_dir)
+        config.reasoning_effort = args.openrouter_reasoning
+        llm = LLMRouter(config)
+    else:
+        config = LLMConfig()
+        llm = build_mock_llm_client() if config.is_mock else LLMRouter(config)
     if args.fresh and run_dir.exists():
         import shutil
 
         shutil.rmtree(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    config = LLMConfig()
-    llm = build_mock_llm_client() if config.is_mock else LLMRouter(config)
     print(f"[run_training] model={config.model} is_mock={config.is_mock} run_dir={run_dir}")
 
     loop = SelfImprovementLoop(
@@ -107,7 +140,14 @@ def main(args: Args) -> None:
         verify_num_trials=args.verify_num_trials,
         record_video=args.record_video,
         record_verification_video=args.record_verification_video,
+        skill_root_base=run_dir / "skills" if args.skill_source == "presets" else None,
+        enable_perception=args.enable_perception,
+        planning_guidance=MOTION_GUIDANCE if args.motion_guidance else "",
     )
+    if args.skill_source == "presets":
+        from benchmark.presets import install_for_tasks
+
+        install_for_tasks(loop, [get_task(name) for name in args.tasks])
     if args.record_video:
         print(f"[run_training] recording videos to {loop.video_dir}")
 
@@ -131,8 +171,6 @@ def main(args: Args) -> None:
         seed_offset=args.seed_offset,
         on_trial=on_trial,
     )
-    elapsed = time.time() - start
-
     val_rates: dict[str, float] | None = None
     if args.val_seeds_per_task > 0:
         print(f"\n[run_training] running frozen validation pass ({args.val_seeds_per_task} seeds/task)...")
@@ -151,9 +189,20 @@ def main(args: Args) -> None:
             on_trial=on_val_trial,
         )
 
+    elapsed = time.time() - start
     out = {
         "config": {
             "model": config.model,
+            "service_tier": config.service_tier,
+            "program_sha256": llm.digest if isinstance(llm, FixedProgram) else None,
+            "reasoning_effort": config.reasoning_effort if not args.replay_program else None,
+            "max_tokens": config.max_tokens if not args.replay_program else None,
+            "skill_source": args.skill_source,
+            "enable_perception": args.enable_perception,
+            "motion_guidance": args.motion_guidance,
+            "seed_offset": args.seed_offset,
+            "val_seed_offset": args.val_seed_offset,
+            "max_debug_attempts": args.max_debug_attempts,
             "tasks": list(args.tasks),
             "num_rounds": args.num_rounds,
             "trials_per_task_per_round": args.trials_per_task_per_round,

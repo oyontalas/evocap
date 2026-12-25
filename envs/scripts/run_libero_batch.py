@@ -1,6 +1,4 @@
 import os
-# Force weights_only=False for PyTorch loading of legacy files
-os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 import sys
 import shutil
 import tempfile
@@ -13,16 +11,11 @@ import pathlib
 import tyro
 from envs.launch import LaunchArgs
 from envs.launch import main as launch_main
+from evocap.paths import ROOT
+from integrations.libero import load_libero_benchmark
 
 # Default Volcengine Ark API key — used when --args.api-key is not provided
 _DEFAULT_ARK_API_KEY = os.environ.get("ARK_API_KEY")
-
-# Import Libero to discover tasks
-try:
-    from libero import benchmark
-except ImportError:
-    print("Error: Libero not found. Make sure it is installed and PYTHONPATH is set.")
-    sys.exit(1)
 
 
 @dataclass
@@ -56,7 +49,7 @@ class LiberoBatchLaunchArgs:
     )  # Volcengine Ark
 
     # Output directory base
-    output_dir: str = "./outputs/libero_batch_run"
+    output_dir: str = str(ROOT / "logs" / "libero_batch_run")
 
     # Other LaunchArgs overrides
     temperature: float = 1.0
@@ -75,7 +68,7 @@ class LiberoBatchLaunchArgs:
 
 
 def main(args: LiberoBatchLaunchArgs) -> None:
-    benchmark_dict = benchmark.get_benchmark_dict()
+    benchmark_dict = load_libero_benchmark().get_benchmark_dict()
     
     # Load base configuration
     if not os.path.exists(args.base_config_path):
@@ -105,8 +98,6 @@ def main(args: LiberoBatchLaunchArgs) -> None:
             
             # Determine number of initial states (trials)
             try:
-                # We force weights_only=False because Libero checkpoints might be old
-                import torch
                 init_states = task_suite.get_task_init_states(task_id)
                 assert init_states is not None, f"No initial states found for task {task_name}"
                 num_trials = len(init_states)

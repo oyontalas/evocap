@@ -1,23 +1,12 @@
 """SAM3 text-prompted segmentation FastAPI service.
 
-Standalone script -- run with a Python environment that has the ``sam3``
-package + ``torch`` installed (this machine's local ``vllm`` conda env
-already can import both, see ``evocap/README.md``'s "Perception services"
-section), *not* necessarily evocap's own venv. Lives in ``evocap/serving/``
-(outside the ``evocap.evocap`` core package) since it references an
-absolute, machine-specific weights path -- ``selfcap/checkpoints/sam3/sam3.pt``
-referenced directly, never copied into this repo.
+Run from the repository root with PyTorch and ``sam3`` installed.
 
-    /home/ubuntu/anaconda3/envs/vllm/bin/python evocap/serving/launch_sam3_server.py
+    python serving/launch_sam3_server.py
 
-The model loads once at startup and stays resident; each ``/segment``
-request runs one text-prompted inference on the given image and returns the
-predicted masks/boxes/scores, sorted by score descending. Client-side:
-``integrations.vision.sam3``.
-
-This only borrows the ``sam3`` package's own public model-building API
-(``sam3.model_builder.build_sam3_image_model``, ``sam3.model.sam3_image_processor.Sam3Processor``)
--- not any of cap-x's serving code/class hierarchy.
+The model loads once at startup. Each ``/segment`` request returns masks,
+boxes and scores in descending score order. See ``integrations.vision.sam3``
+for the client.
 """
 
 from __future__ import annotations
@@ -48,10 +37,7 @@ _PROCESSOR: Any | None = None
 _DEVICE: str = "cuda"
 _GPU_SEMAPHORE = asyncio.Semaphore(1)  # serialize GPU access, avoid concurrent-inference OOM
 
-# This machine's convention: reference selfcap's already-downloaded SAM3
-# checkpoint directly by absolute path -- never copied into this repo.
-# Falls back to a HuggingFace download if absent.
-_DEFAULT_LOCAL_CHECKPOINT = Path("/mnt/zt-2t-2/talasi/projects/cap/selfcap/checkpoints/sam3/sam3.pt")
+_DEFAULT_LOCAL_CHECKPOINT = Path(__file__).resolve().parents[1] / "checkpoints" / "sam3" / "sam3.pt"
 
 
 async def _run_on_gpu(fn, *args, **kwargs):
@@ -149,7 +135,7 @@ def main(device: str = "cuda", port: int = 8114, host: str = "127.0.0.1", checkp
         port: Port to serve on.
         host: Bind host.
         checkpoint_path: Local ``sam3.pt`` path. If None, uses
-            ``selfcap/checkpoints/sam3/sam3.pt`` if present, else falls back
+            ``checkpoints/sam3/sam3.pt`` if present, else falls back
             to a HuggingFace download (``facebook/sam3``).
     """
     global _MODEL, _PROCESSOR, _DEVICE

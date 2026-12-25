@@ -2,7 +2,7 @@
 
 Usage::
 
-    uv run --no-sync --active capx/envs/launch.py \\
+    python -m envs.launch \\
         --config-path env_configs/cube_stack/franka_robosuite_cube_stack.yaml
 
 Execution flow::
@@ -25,34 +25,11 @@ from typing import Any
 
 import tyro
 
+from evocap.paths import ROOT, load_env_file
 from utils.launch_utils import _load_config
 
 os.environ.setdefault("MUJOCO_GL", "egl")
-
-
-def _load_env_file() -> None:
-    """Load KEY=VALUE pairs from the nearest ``.env`` file (searched upward
-    from this module) into ``os.environ``. Real environment variables always
-    take precedence over values defined in the file."""
-    d = os.path.dirname(os.path.abspath(__file__))
-    while True:
-        path = os.path.join(d, ".env")
-        if os.path.exists(path):
-            with open(path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    key, _, value = line.partition("=")
-                    os.environ.setdefault(key.strip(), value.strip().strip("'\""))
-            return
-        parent = os.path.dirname(d)
-        if parent == d:
-            return
-        d = parent
-
-
-_load_env_file()
+load_env_file()
 
 
 # ---------------------------------------------------------------------------
@@ -168,8 +145,7 @@ def _ensure_frontend_built() -> None:
     import subprocess
     import sys
 
-    project_root = Path(__file__).resolve().parent.parent.parent
-    webui_dir = project_root / "web-ui"
+    webui_dir = ROOT / "web-ui"
     dist_dir = webui_dir / "dist"
 
     if not webui_dir.exists():

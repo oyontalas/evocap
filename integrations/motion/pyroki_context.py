@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
+from evocap.paths import ROOT
+
 try:
     import pyroki as pk  # type: ignore
 except Exception:  # pragma: no cover - optional dependency
@@ -33,6 +35,20 @@ class PyrokiContext:
     target_link_name: str
 
 
+def load_urdf(robot_urdf_or_name: str) -> Any:
+    """Use the local Panda model when available, including its package-relative meshes."""
+    panda = ROOT / "data/robots/panda_description/urdf/panda.urdf"
+    if robot_urdf_or_name == "panda_description" and panda.is_file():
+        robot_urdf_or_name = str(panda)
+    if os.path.isfile(robot_urdf_or_name):
+        import yourdfpy
+
+        return yourdfpy.URDF.load(robot_urdf_or_name)
+    if load_robot_description is None:
+        raise RuntimeError("Install robot_descriptions or provide a local URDF.")
+    return load_robot_description(robot_urdf_or_name)
+
+
 @lru_cache(maxsize=8)
 def get_pyroki_context(
     robot_urdf_or_name: str = "panda_description",
@@ -55,19 +71,10 @@ def get_pyroki_context(
     """
     if pk is None:
         raise RuntimeError("pyroki not installed; install with robotics extras")
-    if load_robot_description is None:
-        raise RuntimeError("robot_descriptions not available; install robotics extras")
-
-    if os.path.exists(robot_urdf_or_name):
-        import yourdfpy as urdfpy  # type: ignore
-
-        urdf = urdfpy.URDF.load(robot_urdf_or_name)
-    else:
-        urdf = load_robot_description(robot_urdf_or_name)
-
+    urdf = load_urdf(robot_urdf_or_name)
     robot = pk.Robot.from_urdf(urdf)
     robot_coll = pk.collision.RobotCollision.from_urdf(urdf)
     return PyrokiContext(robot=robot, robot_coll=robot_coll, target_link_name=target_link_name)
 
 
-__all__ = ["PyrokiContext", "get_pyroki_context"]
+__all__ = ["PyrokiContext", "get_pyroki_context", "load_urdf"]

@@ -30,6 +30,7 @@ class ExecutorAgent(ExecutorInterface):
         temperature: float = 0.3,
         max_tokens: int = 128_000,
         io_logger: IOLogger | None = None,
+        planning_guidance: str = "",
     ) -> None:
         # 128,000 is this Volcengine ARK endpoint's actual hard ceiling for
         # ``max_tokens`` (confirmed empirically -- see ``LLMConfig``'s
@@ -48,6 +49,7 @@ class ExecutorAgent(ExecutorInterface):
         # value when ``max_tokens`` is left ``None``, which never happens
         # here) -- keep the two in sync if either changes.
         self.llm = llm
+        self.planning_guidance = planning_guidance
         self.temperature = temperature
         self.max_tokens = max_tokens
         # ``io_logger``, if given, is called with the *exact* messages sent
@@ -105,6 +107,8 @@ class ExecutorAgent(ExecutorInterface):
         return code
 
     def _complete(self, messages: list[dict], mock_context: MockContext | None) -> str:
+        if self.planning_guidance:
+            messages[0]["content"] += " " + self.planning_guidance
         try:
             return self.llm.complete(
                 messages, temperature=self.temperature, max_tokens=self.max_tokens, mock_context=mock_context
